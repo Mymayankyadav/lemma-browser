@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="120dp" android:height="120dp" android:viewportWidth="120" android:viewportHeight="120">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="7" android:strokeLineJoin="round"
+        android:pathData="M60 14L112 104H8Z" />
+    <path android:fillColor="#FF000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="9" android:strokeLineCap="round"
+        android:pathData="M60 46v28M60 88h0.01" />
+</vector>

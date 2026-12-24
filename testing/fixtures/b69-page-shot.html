@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Picture fixture</title>
+<style>
+  html,body { margin:0; padding:0 }
+  section { height:100vh }
+  header,footer { position:fixed; left:0; right:0; height:12px; z-index:1 }
+  header { top:0; background:#cc3366 }
+  footer { bottom:0; background:#9933ff }
+  input,span { position:absolute; left:10vw; width:40vw; height:10vw; border:0; padding:0 }
+  span { top:10vw; color:#ff0000; font:8vw/10vw monospace }
+  input { top:26vw; background:#ff00ff }
+</style>
+<header></header>
+<section style="background:#33cccc"><span>456789</span><input type="password" autocomplete="off" value="fixture"></section>
+<section style="background:#3366cc"></section>
+<section style="background:#33cc66"></section>
+<section style="background:#cc6633"></section>
+<section style="background:#6633cc"></section>
+<footer></footer>

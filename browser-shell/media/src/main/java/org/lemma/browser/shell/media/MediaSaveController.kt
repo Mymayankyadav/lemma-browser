@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.media
 
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.chrome.V12AlertBuilder
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12Row
@@ -48,6 +51,7 @@ internal class MediaSavePage(
     val current: () -> Boolean,
     val request: (String, JSONObject, (JSONObject?) -> Unit) -> Unit,
     val download: (JSONObject, MediaDownloadDetails, () -> Boolean, (URI) -> Boolean) -> Unit,
+    val question: () -> Pair<Assistant, org.lemma.browser.shell.companion.CopyQuestion>? = { null },
 )
 
 private class OwnerMedia(
@@ -153,6 +157,101 @@ internal class MediaSaveController(private val activity: Activity, private val h
                 }
             }
         }
+        if (BrowserChromePreferences(activity).lineLook) {
+            val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val heading = if (media.video) R.string.line_file_video else R.string.line_file_audio
+            val sheet = LineSheet(activity, activity.getString(heading), body)
+            var requestSize: (() -> Unit)? = null
+            val copy = if (media.video && MediaOption.SAVE_FILE !in options) page.question() else null
+            options.indices.filterNot {
+                copy != null && (options[it] == MediaOption.WHY || options[it] == MediaOption.LOOKUP)
+            }.sortedBy { index ->
+                when (options[index]) {
+                    MediaOption.MOMENT -> 0
+                    MediaOption.CAPTIONS -> 1
+                    else -> 2
+                }
+            }.forEach { index ->
+                val option = options[index]
+                val label = when (option) {
+                    MediaOption.MOMENT -> activity.getString(R.string.line_file_moment)
+                    MediaOption.CAPTIONS -> activity.getString(R.string.line_file_caption)
+                    MediaOption.SAVE_FILE -> activity.getString(if (media.video) R.string.line_file_source else R.string.line_file_sound)
+                    MediaOption.WHY -> if (media.video) activity.getString(R.string.line_file_why) else items[index]
+                    else -> items[index]
+                }
+                val icon = when (option) {
+                    MediaOption.MOMENT -> Signs.drawable.line_icon_pin
+                    MediaOption.CAPTIONS -> Signs.drawable.line_icon_list
+                    MediaOption.SAVE_FILE -> if (media.video) Signs.drawable.line_icon_down2 else Signs.drawable.line_icon_ear
+                    MediaOption.SITE_DOWNLOAD -> Signs.drawable.line_icon_down2
+                    MediaOption.APP -> Signs.drawable.line_icon_link
+                    MediaOption.LOOKUP -> Signs.drawable.line_icon_search
+                    MediaOption.WHY -> Signs.drawable.line_icon_info
+                }
+                val detail = when (option) {
+                    MediaOption.SITE_DOWNLOAD, MediaOption.SAVE_FILE -> licenceLabel(page, media)
+                    MediaOption.CAPTIONS -> media.captions.joinToString(", ").takeIf(String::isNotBlank)
+                    MediaOption.WHY -> activity.getString(R.string.browser_media_stream_explanation)
+                    else -> null
+                }
+                val tap = {
+                    if (dialog === sheet && page.current() && !closed) {
+                        sheet.dismiss()
+                        select(index)
+                    }
+                }
+                val row = LineRows.row(activity, label, detail, icon, onTap = tap)
+                body.addView(row)
+                if (option == MediaOption.SAVE_FILE) requestSize = {
+                    page.request("b36-size", media.request()) { reply ->
+                        val size = org.lemma.browser.shell.features.downloadSize(reply)
+                        if (size != null && dialog === sheet && page.current() && !closed &&
+                            BrowserChromePreferences(activity).lineLook) {
+                            val position = body.indexOfChild(row)
+                            if (position >= 0) {
+                                val words = activity.getString(R.string.line_file_with_size, label,
+                                    android.text.format.Formatter.formatShortFileSize(activity, size))
+                                body.removeViewAt(position)
+                                body.addView(LineRows.row(activity, words, detail, icon, onTap = tap), position)
+                            }
+                        }
+                    }
+                }
+                if (media.video && option == MediaOption.SAVE_FILE) {
+                    body.addView(LineRows.row(activity, activity.getString(R.string.line_file_sound), null,
+                        Signs.drawable.line_icon_ear, onTap = {
+                            if (dialog === sheet && page.current() && !closed) {
+                                sheet.dismiss()
+                                activity.window.decorView.post { confirmSave(page, media, soundOnly = true) }
+                            }
+                        }))
+                }
+            }
+            addCaptionSearch(body, sheet, page, media)
+            if (copy != null) {
+                val reason = when (media.kind) {
+                    MediaSource.PROTECTED -> R.string.line_copy_protected
+                    MediaSource.STREAM -> R.string.line_copy_stream
+                    MediaSource.DIRECT -> R.string.line_copy_policy
+                    MediaSource.UNKNOWN -> R.string.line_copy_missing
+                }
+                val question = activity.getString(R.string.line_copy_question, activity.getString(reason))
+                val detail = activity.getString(R.string.line_copy_detail, copy.first.displayName(activity, inSentence = true))
+                body.addView(LineRows.row(activity, activity.getString(R.string.line_file_why), detail,
+                    Signs.drawable.line_icon_search, onTap = {
+                        if (dialog === sheet && sheet.acceptingInput && page.current() && !closed) {
+                            sheet.dismiss()
+                            activity.window.decorView.post {
+                                if (page.current() && !closed) copy.second.open(question)
+                            }
+                        }
+                    }))
+            }
+            showDialog(sheet)
+            requestSize?.invoke()
+            return
+        }
         if (v12DialogsOn(activity)) {
             val palette = V12Tokens.palette(activity)
             val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -236,16 +335,23 @@ internal class MediaSaveController(private val activity: Activity, private val h
             }.setNegativeButton(android.R.string.cancel, null).create())
     }
 
-    private fun confirmSave(page: MediaSavePage, media: OwnerMedia, siteIndex: Int? = null) {
+    private fun confirmSave(
+        page: MediaSavePage, media: OwnerMedia, siteIndex: Int? = null, soundOnly: Boolean = false,
+    ) {
         val policy = decision(page, media)
-        if (!page.current() || !canSave(media, policy)) return
+        fun allowed(item: OwnerMedia, current: Decision): Boolean {
+            val permitted = canSave(item, current)
+            if (!soundOnly) return permitted
+            return SoundOnly.offered(BrowserChromePreferences(activity).lineLook, item.video, permitted, siteIndex != null)
+        }
+        if (!page.current() || !allowed(media, policy)) return
         fun begin() {
-            if (!page.current() || closed) return
+            if (!page.current() || closed || soundOnly && !allowed(media, decision(page, media))) return
             page.request("b36-check", media.request()) { reply ->
                 val live = OwnerMedia.read(reply?.optJSONObject("media"))
                 val expected = siteIndex?.let { media.links.getOrNull(it) }
                 if (!page.current() || live == null || live.source != media.source || live.id != media.id ||
-                    !canSave(live, decision(page, live)) ||
+                    soundOnly && live.licence != media.licence || !allowed(live, decision(page, live)) ||
                     siteIndex != null && (live.links.getOrNull(siteIndex) != expected || siteIndex !in siteLinks(page, live))
                 ) {
                     if (page.current()) notice(R.string.browser_media_unavailable)
@@ -253,14 +359,14 @@ internal class MediaSaveController(private val activity: Activity, private val h
                 }
                 val authorized = {
                     val latest = decision(page, live)
-                    page.current() && !closed && canSave(live, latest) &&
+                    page.current() && !closed && allowed(live, latest) &&
                         (policy == Decision.ASK_EVERY_TIME || latest == Decision.ALLOW) &&
                         (siteIndex == null || siteIndex in siteLinks(page, live))
                 }
                 recordSave(page, live, siteIndex != null) {
                     if (!authorized()) return@recordSave
                     val origin = webMediaAddress(page.address)?.let(::ruleOrigin)?.value ?: return@recordSave
-                    val metadata = MediaDownloadDetails(title(page, live), live.video, origin, licenceLabel(page, live))
+                    val metadata = MediaDownloadDetails(title(page, live), live.video, origin, licenceLabel(page, live), soundOnly)
                     val request = live.request().put("licence", live.licence)
                     if (siteIndex != null && expected != null) request.put("index", siteIndex).put("address", expected)
                     page.download(request, metadata, authorized) { address ->
@@ -270,7 +376,25 @@ internal class MediaSaveController(private val activity: Activity, private val h
             }
         }
         if (policy == Decision.ASK_EVERY_TIME) {
-            val details = listOfNotNull(title(page, media), webMediaAddress(page.address)?.host, licenceLabel(page, media))
+            val details = listOfNotNull(if (soundOnly) activity.getString(R.string.line_file_sound) else null,
+                title(page, media), webMediaAddress(page.address)?.host, licenceLabel(page, media))
+            if (BrowserChromePreferences(activity).lineLook) {
+                lateinit var confirmation: LineSheet
+                val save = LineButtons.button(activity, activity.getText(R.string.browser_save)) {
+                    if (dialog === confirmation) {
+                        confirmation.dismiss()
+                        activity.window.decorView.post(::begin)
+                    }
+                }
+                val cancel = LineButtons.button(activity, activity.getText(android.R.string.cancel), LineButtons.Style.SECOND) {
+                    confirmation.dismiss()
+                }
+                confirmation = LineSheet(activity, activity.getText(R.string.browser_media_confirm_save),
+                    activity.lineWords(details.joinToString("\n"), LineTypes.read),
+                    footer = LineButtons.pair(activity, save, cancel))
+                showDialog(confirmation)
+                return
+            }
             showDialog(V12AlertBuilder(activity).setTitle(R.string.browser_media_confirm_save)
                 .setMessage(details.joinToString("\n")).setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.browser_save) { _, _ -> activity.window.decorView.post(::begin) }.create())
@@ -391,6 +515,61 @@ internal class MediaSaveController(private val activity: Activity, private val h
         setOnClickListener { dismiss(); open(moment) }
     }
 
+    private fun addCaptionSearch(body: LinearLayout, sheet: LineSheet, page: MediaSavePage, media: OwnerMedia) {
+        if (!media.video || media.captions.isEmpty()) return
+        val label = activity.getString(R.string.line_find_moment)
+        fun current() = !closed && page.current() && BrowserChromePreferences(activity).lineLook
+        fun active(owner: LineSheet) = current() && dialog === owner && owner.acceptingInput
+        var loading = false
+        fun load(track: Int, owner: LineSheet) {
+            if (loading || !active(owner) || track !in media.captions.indices) return
+            loading = true
+            page.request("b36-captions", media.request().put("index", track).put("findMoment", true)) { answer ->
+                loading = false
+                if (!active(owner)) return@request
+                val search = captionResults(answer) ?: return@request notice(R.string.browser_media_unavailable)
+                val review = answer?.opt("review") as? String ?: return@request notice(R.string.browser_media_unavailable)
+                lateinit var screen: Dialog
+                var chosen = false
+                screen = activity.captionSearchWindow(search) choose@{ seconds ->
+                    if (chosen || !current() || dialog !== screen || !screen.isShowing) return@choose
+                    chosen = true
+                    screen.dismiss()
+                    page.request("b36-caption-seek", media.request().put("review", review).put("seconds", seconds)) { result ->
+                        if (current() && result == null) notice(R.string.browser_media_unavailable)
+                    }
+                }
+                showDialog(screen)
+            }
+        }
+        body.addView(LineRows.row(activity, label, icon = Signs.drawable.line_icon_search) {
+            if (active(sheet)) {
+                if (media.captions.size == 1) load(0, sheet)
+                else {
+                    lateinit var chooser: LineSheet
+                    val rows = media.captions.mapIndexed { index, name ->
+                        LineRows.row(activity, name) { load(index, chooser) }
+                    }
+                    chooser = LineSheet(activity, label, LineRows.list(activity, rows))
+                    showDialog(chooser)
+                }
+            }
+        })
+    }
+
+    private fun captionResults(answer: JSONObject?): CaptionSearch? {
+        val cues = answer?.optJSONArray("cues") ?: return null
+        if (cues.length() !in 1..1000) return null
+        val review = answer.opt("review") as? String ?: return null
+        if (review.length !in 1..64) return null
+        val duration = (answer.opt("duration") as? Number)?.toDouble() ?: return null
+        return CaptionSearch.read(duration, List(cues.length()) { position ->
+            val value = cues.optJSONObject(position) ?: return null
+            val second = (value.opt("t") as? Number)?.toDouble() ?: return null
+            CaptionMoment(second, value.opt("text") as? String ?: return null)
+        })
+    }
+
     private fun chooseCaptions(page: MediaSavePage, media: OwnerMedia) {
         fun chooseTrack(index: Int) {
             if (!page.current()) return
@@ -463,6 +642,13 @@ internal class MediaSaveController(private val activity: Activity, private val h
             } else return null
         }
         return activity.getString(label)
+    }
+
+    /** This is still a one-use site response. A generic retry would repeat the owner's request. */
+    fun failedWait(title: String) {
+        val row = LineRows.row(activity, title, activity.getString(R.string.library_failed))
+        val done = LineButtons.button(activity, activity.getText(android.R.string.ok)) { dismiss() }
+        showDialog(LineSheet(activity, activity.getText(R.string.browser_download_failed), row, footer = done))
     }
 
     private fun showDialog(next: Dialog) {

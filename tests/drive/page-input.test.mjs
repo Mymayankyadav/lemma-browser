@@ -284,7 +284,7 @@ test('clearing an expired held-input ticket removes its fence and preserves a ne
     clearTimeout(callback) { timers.delete(callback); },
     lemmaPageMap: {
       currentTarget: () => item, viewport: () => ({ left: 0, top: 0 }), viewportRect: () => [10, 10, 40, 40],
-      roleOf: () => 'button', redactionSecrets: () => [], liveNames: () => () => 'Update cart',
+      roleOf: () => 'button', redactionSecrets: () => [], unprovedNames: () => [], liveNames: () => () => 'Update cart',
     },
     pagePrivacy: { ownerDocument: () => doc, sensitive: () => false, safeUrl: address => address },
     lemmaNativeInputFence(_route, _documents, usable) {
@@ -1056,4 +1056,465 @@ test('the held request sees fields added by the browser formdata event', { timeo
   await browser.command('Fetch.continueRequest', { requestId });
   await Promise.all([didLoad, released]);
   assert.deepEqual(browser.requests.filter(path => path.startsWith('/submitted')), ['/submitted?query=fiction&sort=price']);
+});
+
+test('point hit describes a shadow control and a same-origin frame without arming a ticket', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><div id="host" style="position:fixed;left:20px;top:20px"></div>
+      <iframe src="/point-frame" style="position:fixed;left:20px;top:120px;width:200px;height:80px;border:0"></iframe>
+      <label for="secret" style="position:fixed;left:250px;top:20px;width:120px;height:50px">Secret control</label>
+      <input id="secret" type="password" value="PointFixtureSecret" hidden>
+      <script>
+        const shadow = document.querySelector('#host').attachShadow({mode:'open'});
+        shadow.innerHTML = '<button style="width:160px;height:60px"><span>Shadow control</span></button>';
+      </script>`,
+    '/point-frame': '<!doctype html><style>body{margin:0}</style><button style="width:180px;height:60px">Frame control</button>',
+  }, scripts);
+  await browser.load('/');
+  const page = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  assert.ok(page);
+  const hit = (x, y) => browser.evaluate(
+    `lemmaPageInput.handle('input-point-hit', ${JSON.stringify({x, y})})`, true,
+  );
+  const shadow = await hit(100, 50);
+  assert.equal(shadow.resolved, true);
+  assert.equal(shadow.role, 'button');
+  assert.equal(shadow.name, 'Shadow control');
+  assert.equal(shadow.eligible, false);
+  assert.equal(shadow.ticket, undefined);
+  const framed = await hit(100, 150);
+  assert.equal(framed.resolved, true);
+  assert.equal(framed.role, 'button');
+  assert.equal(framed.name, 'Frame control');
+  assert.equal(framed.frameOrigin, await browser.evaluate('location.origin'));
+  assert.equal(framed.eligible, false);
+  const secret = await hit(300, 40);
+  assert.equal(secret.sensitive, true);
+  assert.equal(secret.eligible, false);
+  assert.doesNotMatch(JSON.stringify(secret), /PointFixtureSecret/);
+  assert.equal(await hit(-1, 50), null);
+});
+
+test('point hit with nothing under the point returns no authorized target', () => {
+  const input = runInNewContext(scripts.at(-1) + '\nlemmaPageInput;', {
+    document: { elementFromPoint: () => null },
+    lemmaPageMap: { viewport: () => ({ left: 0, top: 0, width: 100, height: 100 }), redactionSecrets: () => [] },
+  });
+  const result = input.handle('input-point-hit', { x: 20, y: 20 });
+  assert.equal(result.resolved, false);
+  assert.equal(result.eligible, false);
+  assert.equal(result.ticket, undefined);
+});
+
+test('B48 focused read binds only the live public editor and never returns a secret', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><input id="shelf" aria-label="Shelf search">
+      <input id="other" aria-label="Other search">
+      <input id="secret" type="password" value="PrivateFixtureCanary">`,
+  }, scripts);
+  await browser.load('/');
+  const call = options => browser.evaluate(
+    `lemmaPageInput.handle('input-focused', ${JSON.stringify(options)})`, true);
+  const map = await browser.evaluate("lemmaPageMap.read({scope:'page'})", true);
+  const ref = map.elements.find(entry => entry.name === 'Shelf search').ref;
+  const options = { action: 'type', text: 'Books', snapshot: map.id, ref };
+  await browser.evaluate("document.querySelector('#shelf').focus()");
+  const publicTarget = await call(options);
+  assert.equal(publicTarget.eligible, true);
+  assert.equal(publicTarget.ref, ref);
+  assert.equal(publicTarget.snapshot, map.id);
+  assert.equal(publicTarget.plainEditor, true);
+  await browser.evaluate("document.querySelector('#other').focus()");
+  const different = await call(options);
+  assert.equal(different.ref, null);
+  assert.equal(different.snapshot, null);
+  await browser.evaluate("document.querySelector('#secret').focus()");
+  const secret = await call(options);
+  assert.deepEqual(secret, { code: 'secure_field', sensitive: true });
+  assert.ok(!JSON.stringify(secret).includes('PrivateFixtureCanary'));
+  await browser.evaluate("document.activeElement.blur()");
+  assert.deepEqual(await call(options), { code: 'not_focused' });
+});
+
+test('B48 a mapped inline custom click uses the ordinary button classifier and input proof', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>.custom{display:block;width:180px;height:36px}</style>
+      <div id="custom" class="custom" onclick="window.customClicks++" aria-label="Read catalogue">Read catalogue</div>
+      <button type="button" aria-label="Read catalogue">Read catalogue</button>
+      <script>window.customClicks = 0</script>`,
+  }, scripts);
+  await browser.load('/');
+  const page = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  const custom = page.elements.find(entry => entry.role === 'clickable');
+  const native = page.elements.find(entry => entry.role === 'button');
+  assert.ok(custom);
+  assert.ok(native);
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true,
+  );
+  const prepare = target => call('input-prepare', { action: 'click', snapshot: page.id, ref: target.ref });
+  const ordinary = await prepare(native);
+  const prepared = await prepare(custom);
+  assert.equal(prepared.eligible, true);
+  for (const key of ['role', 'type', 'name', 'sensitive', 'eligible', 'destination', 'form', 'downloadTarget']) {
+    assert.deepEqual(prepared[key], ordinary[key], key);
+  }
+  const ticket = { ticket: prepared.ticket };
+  const proof = await call('input-validate', ticket);
+  assert.ok(proof);
+  assert.ok(await call('input-hit', ticket));
+  const [left, top, right, bottom] = proof.rect;
+  const point = { button: 'left', x: (left + right) / 2, y: (top + bottom) / 2, clickCount: 1 };
+  await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+  await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+  assert.equal(await browser.evaluate('customClicks'), 1);
+  assert.deepEqual(await call('input-effect', ticket), { effective: true });
+
+  const stale = await prepare(custom);
+  await browser.evaluate("document.querySelector('#custom').removeAttribute('onclick')");
+  assert.equal(await call('input-validate', { ticket: stale.ticket }), null);
+});
+
+test('B48 a list item, article, heading or region with its own action takes an ordinary click', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>.act{display:block;width:200px;height:36px;margin:4px}</style>
+      <button type="button">Reference</button>
+      <ul><li class="act" onclick="taps.push('item')" aria-label="Choose seat">Choose seat</li></ul>
+      <article class="act" onclick="taps.push('article')"><b>Open article</b></article>
+      <h2 class="act" onclick="taps.push('heading')">Open heading</h2>
+      <div class="act" role="region" onclick="taps.push('region')" aria-label="Open region">Region</div>
+      <div class="act" onclick="taps.push('outer')" aria-label="Open outer"><h3 style="cursor:pointer;margin:0">Outer heading</h3></div>
+      <ul><li id="holds" class="act" onclick="taps.push('holds')">Row <button type="button">Remove</button></li></ul>
+      <script>window.taps = []</script>`,
+  }, scripts);
+  await browser.load('/');
+  const page = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true,
+  );
+  const prepare = entry => call('input-prepare', { action: 'click', snapshot: page.id, ref: entry.ref });
+  const ordinary = await prepare(page.elements.find(entry => entry.role === 'button' && entry.name === 'Reference'));
+  for (const name of ['Choose seat', 'Open article', 'Open heading', 'Open region', 'Open outer']) {
+    const entry = page.elements.find(entry => entry.role === 'clickable' && entry.name === name);
+    assert.ok(entry, name);
+    const prepared = await prepare(entry);
+    assert.equal(prepared?.eligible, true, name);
+    for (const key of ['role', 'type', 'sensitive', 'destination', 'form', 'downloadTarget']) {
+      assert.deepEqual(prepared[key], ordinary[key], `${name} ${key}`);
+    }
+    const ticket = { ticket: prepared.ticket };
+    const proof = await call('input-validate', ticket);
+    assert.ok(proof, name);
+    assert.ok(await call('input-hit', ticket), name);
+    const [left, top, right, bottom] = proof.rect;
+    const point = { button: 'left', x: (left + right) / 2, y: (top + bottom) / 2, clickCount: 1 };
+    await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+    await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+    assert.deepEqual(await call('input-effect', ticket), { effective: true }, name);
+  }
+  assert.deepEqual(await browser.evaluate('taps'), ['item', 'article', 'heading', 'region', 'outer']);
+  const holds = await browser.evaluate(`(() => {
+    const map = lemmaPageMap.read({scope:'viewport'});
+    return map.elements.filter(entry => lemmaPageMap.currentTarget(entry.ref, map.id)?.node.id === 'holds')
+      .map(entry => entry.role);
+  })()`, true);
+  assert.deepEqual(holds, ['listitem'], 'A result that holds a control is not a control itself');
+});
+
+test('B58 the map and the live check give one role and name to an element inside or outside a tappable one', { timeout: 60_000 }, async t => {
+  const inner = {
+    listitem: text => `<ul><li $>${text}</li></ul>`, article: text => `<article $>${text}</article>`,
+    heading: text => `<h2 $>${text}</h2>`, region: text => `<div role="region" $>${text}</div>`,
+    img: text => `<div role="img" $>${text}</div>`, plain: text => `<div $>${text}</div>`,
+  };
+  const own = { none: '', onclick: 'onclick="void 0"', tabindex: 'tabindex="0"', cursor: 'style="cursor:pointer"' };
+  const outer = {
+    none: ['', ''], text: ['<div onclick="void 0">', '</div>'], label: ['<div tabindex="0" aria-label="Outer">', '</div>'],
+    scroller: ['<div tabindex="0" style="overflow:auto;height:30px">', '</div>'],
+    result: ['<article onclick="void 0">', '</article>'], link: ['<a href="/next">', '</a>'],
+  };
+  const cases = [];
+  for (const [kind, markup] of Object.entries(inner)) for (const [action, attribute] of Object.entries(own)) {
+    for (const [holder, [open, close]] of Object.entries(outer)) for (const named of ['text', 'label']) {
+      const attributes = `id="${kind}-${action}-${holder}-${named}" ${attribute} ${named === 'label' ? 'aria-label="Labelled"' : ''}`;
+      cases.push(open + markup(named === 'text' ? 'Blue mug' : '').replace('$', attributes) + close);
+    }
+  }
+  const pages = {};
+  for (let start = 0; start < cases.length; start += 24) {
+    pages[`/${start}`] = '<!doctype html><style>body{columns:3;margin:0} ul{margin:0;padding:0} [id]{display:block;width:140px;' +
+      'height:24px;margin:0;font-size:12px;overflow:hidden}</style>' + cases.slice(start, start + 24).join('');
+  }
+  const browser = await fixtureBrowser(t, pages, scripts);
+  const roles = {};
+  for (const path of Object.keys(pages)) {
+    await browser.load(path);
+    const rows = await browser.evaluate(`(() => {
+      const shown = entry => [entry.role === 'clickable' ? 'button' : entry.role, entry.name];
+      const live = (map, entry) => {
+        const found = lemmaPageInput.handle('input-locate', { ref: entry.ref, snapshot: map.id, describe: true });
+        return found && [found.role, found.name];
+      };
+      const mapped = map => map.elements.map(entry => ({ entry, id: lemmaPageMap.currentTarget(entry.ref, map.id)?.node.id }))
+        .filter(row => row.id);
+      const map = lemmaPageMap.read({ scope: 'viewport' });
+      const rows = mapped(map).map(({ entry, id }) => ({ id, ref: entry.ref, role: entry.role, map: shown(entry), live: live(map, entry),
+        prepared: Boolean(lemmaPageInput.handle('input-prepare', { action: 'click', ref: entry.ref, snapshot: map.id })) }));
+      const review = lemmaPageMap.review();
+      for (const { entry, id } of mapped(review)) {
+        Object.assign(rows.find(row => row.id === id), { review: shown(entry), reviewLive: live(review, entry) });
+      }
+      for (const row of rows) {
+        // Keep the viewport map from which the element is read among the snapshots.
+        const current = lemmaPageMap.read({ scope: 'viewport' });
+        const item = lemmaPageMap.read({ scope: 'element', element: row.ref, snapshot: current.id });
+        Object.assign(row, { item: shown(item.elements[0]), itemLive: live(item, item.elements[0]) });
+      }
+      return rows;
+    })()`, true);
+    for (const row of rows) {
+      const checked = { live: row.map, item: row.map, itemLive: row.map, review: row.map, reviewLive: row.map, prepared: true };
+      for (const [key, expected] of Object.entries(checked)) assert.deepEqual(row[key], expected, `${key} ${JSON.stringify(row)}`);
+      roles[row.id] = row.role;
+    }
+  }
+  for (const kind of ['listitem', 'article', 'heading', 'region', 'img']) for (const action of ['onclick', 'tabindex', 'cursor']) {
+    assert.equal(roles[`${kind}-${action}-none-text`], 'clickable');
+    for (const holder of ['text', 'label', 'scroller']) assert.equal(roles[`${kind}-${action}-${holder}-text`], kind, `${action} ${holder}`);
+    // An outer element without a name of its own is no control on the map. The element inside keeps its action.
+    assert.equal(roles[`${kind}-${action}-text-label`], 'clickable', action);
+  }
+});
+
+test('B58 a point on an inner heading with its own action still describes a button', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, { '/': `<!doctype html><style>body{margin:0} li,h2{width:200px;height:40px;margin:0}</style>
+    <ul style="margin:0"><li onclick="void 0"><h2 style="cursor:pointer">Place your order</h2></li></ul>` }, scripts);
+  await browser.load('/');
+  const seen = await browser.evaluate(`(() => {
+    const map = lemmaPageMap.read({ scope: 'viewport' });
+    const box = document.querySelector('h2').getBoundingClientRect();
+    const view = lemmaPageMap.viewport();
+    const point = lemmaPageInput.handle('input-point-prepare', { kind: 'tap',
+      fx: (box.left + 20) / view.width, fy: (box.top + 20) / view.height });
+    const located = lemmaPageInput.handle('input-locate', { ref: point.ref, snapshot: point.snapshot, describe: true });
+    return { roles: map.elements.map(entry => entry.role), point: [point.role, point.type, point.name, point.eligible],
+      located: [located.role, located.name], valid: Boolean(lemmaPageInput.handle('input-validate', { ticket: point.ticket })) };
+  })()`, true);
+  assert.deepEqual(seen, { roles: ['list', 'clickable', 'heading'], point: ['button', 'button', 'Place your order', true],
+    located: ['button', 'Place your order'], valid: true });
+});
+
+test('B58 Enter follows the control it presses', { timeout: 60_000 }, async t => {
+  const field = type => `<input id="f" name="f" type="${type}" aria-label="Coupon code">`;
+  const button = name => `<button>${name}</button>`;
+  const form = (body, attributes = 'method="post" action="/submit"') => `<form id="form" ${attributes}>${body}</form>`;
+  const cases = {
+    ...Object.fromEntries(['text', 'search', 'email', 'number', 'date', 'checkbox', 'radio'].map(type =>
+      [type, [form(field(type) + button('Place order')), 'Place order']])),
+    outside: [form(field('text')) + '<button form="form">Pay now</button>', 'Pay now'],
+    'a field outside': ['<input id="f" form="form" aria-label="Coupon code">' + form(button('Log in')), 'Log in'],
+    'the first of two': [form(field('text') + button('Create account') + button('Cancel')), 'Create account'],
+    'not the plain button': [form(field('text') + '<button type="button">Help</button>' + button('Place order')), 'Place order'],
+    input: [form(field('text') + '<input type="submit" value="Place order" style="width:200px;height:40px">'), 'Place order'],
+    'two fields and an image': [form(field('text') + '<input aria-label="Note"><input type="image" alt="Place order">'), 'Place order'],
+    'an image before a button': [form(field('text') + '<input type="image" alt="Pay now" formaction="/other">' + button('Help')), 'Pay now', '/other'],
+    'a button that is not shown': [form(field('text') + '<button style="display:none">Place order</button>'), 'Place order'],
+    'an input that is not shown': [form(field('text') + '<input type="submit" value="Pay now" hidden>'), 'Pay now'],
+    'a labelled button': [form(field('text') + '<button aria-label="Place order">Go</button>'), 'Place order'],
+    'no name': [form(field('text') + '<button><svg width="9" height="9"></svg></button>'), ''],
+    'a search': [form(field('search') + button('Search'), 'action="/find"'), 'Search', '/find', 'get'],
+    'an icon search': [form(field('search') + '<input type="image" alt="">', 'action="/find"'), '', '/find', 'get'],
+    'no button': [form(field('text')), null],
+    'no button, a checkbox': [form('<input id="f" type="checkbox" aria-label="Gift"><input aria-label="Note">'), null],
+    'no button, a number': [form(field('number') + '<input aria-label="Note">'), null],
+  };
+  const browser = await fixtureBrowser(t, Object.fromEntries(Object.entries(cases).map(([, [body]], index) =>
+    ['/' + index, `<!doctype html><title>Enter</title>${body}`])), scripts);
+  const keys = (key, select = '#f') => browser.evaluate(`(() => {
+    document.querySelector(${JSON.stringify(select)}).focus();
+    return lemmaPageInput.handle('input-key-prepare', { key: ${JSON.stringify(key)} });
+  })()`, true);
+  for (const [index, [what, [, name, path = '/submit', method = 'post']]] of Object.entries(cases).entries()) {
+    await browser.load('/' + index);
+    const enter = await keys('Enter');
+    assert.equal(enter?.eligible, true, what);
+    const shown = name !== null && !what.endsWith('is not shown') && name;
+    assert.deepEqual(enter.reached, name === null ? undefined :
+      { role: 'button', name: shown || '', ...(shown === false && { unproved: [name] }),
+        ...(what === 'a labelled button' && { unproved: ['Go'] }) }, what);
+    assert.deepEqual([new URL(enter.form.uri).pathname, enter.form.method], [path, method], what);
+    assert.notEqual(enter.name, name, what);
+    assert.equal((await keys('Space')).reached, undefined, what);
+  }
+
+  // The proof covers the button: another name, or another first button, ends the prepared press.
+  const changed = async change => {
+    await browser.load('/0');
+    const { ticket } = await keys('Enter');
+    const verify = () => browser.evaluate(`lemmaPageInput.handle('input-key-verify', { ticket: ${ticket}, first: true })`, true);
+    assert.equal(await verify(), true);
+    await browser.evaluate(`{ ${change} }`);
+    return verify();
+  };
+  assert.equal(await changed(`document.querySelector('button').textContent = 'Search'`), false);
+  assert.equal(await changed(`document.querySelector('form').prepend(Object.assign(document.createElement('button'), { textContent: 'Search' }))`), false);
+
+  // A name that repeats a secret is masked, and such a press is refused.
+  await browser.load('/0');
+  const masked = await browser.evaluate(`(() => {
+    document.body.insertAdjacentHTML('beforeend', '<input type="password" value="Zx7Vault">');
+    document.querySelector('button').textContent = 'Use Zx7Vault';
+    document.querySelector('#f').focus();
+    return lemmaPageInput.handle('input-key-prepare', { key: 'Enter' });
+  })()`, true);
+  assert.equal(masked.eligible, false);
+  assert.doesNotMatch(JSON.stringify(masked), /Zx7Vault/);
+
+  // A focused button presses itself, and its own focus ring does not hide what it is.
+  const own = Object.keys(cases).indexOf('not the plain button');
+  for (const key of ['Enter', 'Space']) {
+    for (const [selector, name] of [['button[type="button"]', 'Help'], ['button:not([type])', 'Place order']]) {
+      await browser.load('/' + own);
+      const pressed = await keys(key, selector);
+      assert.deepEqual([pressed.role, pressed.name, pressed.unproved], ['button', '', [name]], key);
+    }
+  }
+});
+
+test('B58 a step reads every name of its control', { timeout: 60_000 }, async t => {
+  const cover = '<span style="position:absolute;inset:0;background:#fff;pointer-events:none"></span>';
+  const under = body => `<div style="position:relative;width:200px;height:40px">${body}${cover}</div>`;
+  const shadow = 'style="box-shadow:0 1px 3px #0005"';
+  const cases = [
+    ['<button id="c" type="button">Place order</button>', 'Place order'],
+    ['<button id="c" type="button"><svg width="16" height="16"><rect width="16" height="16"/></svg></button>', ''],
+    ['<button id="c" type="button"><i>&#xE145;</i></button>', '\uE145'],
+    [under('<button id="c" type="button">Place order</button>'), '', ['Place order']],
+    [`<form method="post" action="/go">${under('<button id="c">Place order</button>')}</form>`, '', ['Place order']],
+    [under('<input id="c" type="button" value="Pay now">'), '', ['Pay now']],
+    [under('<div id="c" role="button" tabindex="0">Place order</div>'), '', ['Place order']],
+    [under('<div id="c" onclick="void 0">Place order</div>'), '', ['Place order']],
+    [under('<a id="c" href="/go">Log in</a>'), '', ['Log in']],
+    [under('<div id="c" role="slider" tabindex="0">Slide to pay</div>'), '', ['Slide to pay']],
+    [under('<b id="n">Pay now</b><button id="c" type="button" aria-labelledby="n">&nbsp;</button>'), '', ['Pay now']],
+    [`<button id="c" type="button" ${shadow}>Place order</button>`, '', ['Place order']],
+    [`<button id="c" type="button" ${shadow}>Volume</button>`, '', ['Volume']],
+    ['<button id="c" type="button" style="background:linear-gradient(#fff,#eee)">Place order</button>', '', ['Place order']],
+    ['<div style="opacity:.9"><button id="c" type="button">Place order</button></div>', '', ['Place order']],
+    ['<button id="c" type="button">Place <span style="color:transparent">order</span></button>', 'Place', ['Place order']],
+    ['<button id="c" type="button" aria-label="Continue">Buy now</button>', 'Continue', ['Buy now']],
+    ['<button id="c" type="button"><img alt="Place order" width="40" height="20"></button>', '', ['Place order']],
+    ['<button id="c" type="button"><svg width="16" height="16"><title>Pay now</title><rect width="16" height="16"/></svg></button>', '', ['Pay now']],
+    ['<button id="c" type="button"><svg width="16" height="16"><rect width="16" height="16"/></svg><span style="display:none">Place order</span></button>', '', ['Place order']],
+    ['<button id="c" type="button"><span style="display:none">Pay now</span>Continue</button>', 'Continue'],
+    ['<style>#c::before { content:"Place order" }</style><button id="c" type="button"></button>', '', ['Place order']],
+    ['<button id="c" type="button"><i>&#xE145;</i><span style="display:none">Place order</span></button>', '\uE145', ['\uE145 Place order']],
+    ['<a id="c" href="/go">Shoes <img alt="Remove a stain" width="40" height="20"></a>', '', ['Shoes', 'Shoes Remove a stain']],
+    ['<button id="c" type="button"><svg width="16" height="16"></svg><iframe srcdoc="Place order" hidden></iframe></button>', ''],
+    ...['Delete', 'Send', 'Add to cart', 'Create account', 'Edit profile'].map(name =>
+      [`<button id="c" type="button" ${shadow}>${name}</button>`, '', [name]]),
+  ];
+  const at = (id = 'c') => `(() => { const box = document.getElementById('${id}').getBoundingClientRect();
+    return [(box.left + box.width / 2) / visualViewport.width, (box.top + box.height / 2) / visualViewport.height]; })()`;
+  const browser = await fixtureBrowser(t, Object.fromEntries(cases.map(([body], index) => ['/' + index,
+    `<!doctype html><title>Names</title><style>*{margin:0}#c{min-width:60px;min-height:30px}</style>${body}<p id="from">From</p>`])), scripts);
+  for (const [index, [body, name, unproved]] of cases.entries()) {
+    await browser.load('/' + index);
+    const steps = await browser.evaluate(`(async () => {
+      const [fx, fy] = ${at()}, [startX, startY] = ${at('from')};
+      const map = await lemmaPageMap.read({ scope: 'viewport' });
+      const entry = map.elements.find(entry => lemmaPageMap.currentTarget(entry.ref, map.id)?.node.id === 'c');
+      return { tap: lemmaPageInput.handle('input-point-prepare', { kind: 'tap', fx, fy }),
+        click: entry && lemmaPageInput.handle('input-prepare', { action: 'click', snapshot: map.id, ref: entry.ref }),
+        drag: lemmaPageInput.handle('input-point-prepare', { kind: 'drag', fx: startX, fy: startY, toFx: fx, toFy: fy })?.reached };
+    })()`, true);
+    for (const [step, control] of Object.entries(steps)) {
+      if (step === 'click' && !control) continue;
+      assert.deepEqual([control?.name, control?.unproved], [name, unproved], step + ' ' + body);
+    }
+  }
+
+  // The proof covers these names too.
+  const shadowed = cases.findIndex(([body]) => body.includes(shadow));
+  await browser.load('/' + shadowed);
+  const { ticket } = await browser.evaluate(`(() => { const [fx, fy] = ${at()};
+    return lemmaPageInput.handle('input-point-prepare', { kind: 'tap', fx, fy }); })()`, true);
+  await browser.evaluate(`document.querySelector('#c').textContent = 'Volume'`);
+  assert.equal(await browser.evaluate(`lemmaPageInput.handle('input-validate', { ticket: ${ticket} })`, true), null);
+});
+
+test('B58 a name that cannot be screened stays in the page', { timeout: 30_000 }, async t => {
+  const value = 'Zx7Vault91';
+  const shadow = 'style="box-shadow:0 1px 3px #0005"';
+  const cases = {
+    whole: `<button id="c" type="button" ${shadow}>Use ${value}</button>`,
+    attribute: `<button id="c" type="button" aria-label="Use this"><img alt="${value}" width="40" height="20"></button>`,
+    parts: `<button id="c" type="button" ${shadow}><b>Zx7V</b><b>ault91</b></button>`,
+    'parts of a line': `<p><span id="c" role="button" tabindex="0" ${shadow}>Zx7Va</span><span ${shadow}>ult91</span></p>`,
+    'not shown': '<button id="c" type="button"><svg width="16" height="16"></svg><span hidden>Zx7Vau</span></button>',
+    'not shown among words': '<button id="c" type="button"><svg width="16" height="16"></svg><span hidden>Use <b>Zx7Vau</b></span></button>',
+    ordinary: `<button id="c" type="button" ${shadow}>Card •••• 4242</button>`,
+  };
+  const browser = await fixtureBrowser(t, Object.fromEntries(Object.entries(cases).map(([, body], index) => ['/' + index,
+    `<!doctype html><title>Names</title><input type="password" value="${value}">${body}`])), scripts);
+  for (const [index, what] of Object.keys(cases).entries()) {
+    await browser.load('/' + index);
+    const tap = await browser.evaluate(`(() => { const box = document.querySelector('#c').getBoundingClientRect();
+      return lemmaPageInput.handle('input-point-prepare', { kind: 'tap', fx: (box.left + box.width / 2) / visualViewport.width,
+        fy: (box.top + box.height / 2) / visualViewport.height }); })()`, true);
+    assert.deepEqual(tap?.unproved, [what === 'ordinary' ? 'Card •••• 4242' : null], what);
+    assert.doesNotMatch(JSON.stringify(tap), /Zx7|ault91/, what);
+  }
+});
+
+test('B58 a drag names the control it ends on', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, { '/': `<!doctype html><title>Drag</title>
+    <style>body > * { display:block; width:180px; height:40px; margin:4px }</style>
+    <div id="from"></div><button id="button">Slide to pay</button><a id="link" href="/order">Place order</a>
+    <div id="slider" role="slider" aria-label="Volume" tabindex="0"></div><div id="zone" aria-label="Drop here">Drop here</div>` }, scripts);
+  await browser.load('/');
+  const drag = (from, to) => browser.evaluate(`(() => {
+    const at = selector => { const box = document.querySelector(selector).getBoundingClientRect();
+      return [(box.left + box.width / 2) / visualViewport.width, (box.top + box.height / 2) / visualViewport.height]; };
+    const [fx, fy] = at('${from}'), [toFx, toFy] = at('${to}');
+    return lemmaPageInput.handle('input-point-prepare', { kind: 'drag', fx, fy, toFx: toFx + 0.001, toFy });
+  })()`, true);
+  const ends = { '#button': { role: 'button', name: 'Slide to pay' }, '#link': { role: 'link', name: 'Place order' },
+    '#slider': { role: 'slider', name: 'Volume' }, '#zone': undefined, '#from': undefined };
+  for (const [to, reached] of Object.entries(ends)) {
+    const prepared = await drag('#from', to);
+    assert.equal(prepared.eligible, true, to);
+    assert.deepEqual(prepared.reached, reached, to);
+  }
+  const { ticket } = await drag('#from', '#button');
+  assert.ok(await browser.evaluate(`lemmaPageInput.handle('input-validate', { ticket: ${ticket} })`, true));
+  await browser.evaluate(`document.querySelector('#button').textContent = 'Place order'`);
+  assert.equal(await browser.evaluate(`lemmaPageInput.handle('input-validate', { ticket: ${ticket} })`, true), null);
+});
+
+test('B48 custom targets with ambiguous activation or redacted names remain ineligible', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>.custom{display:block;width:180px;height:36px}</style>
+      <input type="password" value="FixturePrivateValue" hidden>
+      <div class="custom" onclick="void 0" aria-label="Open FixturePrivateValue">Open</div>
+      <label class="custom" for="password" aria-label="Credential label">Credential label</label>
+      <input id="password" type="password">
+      <form><div class="custom" onclick="void 0" aria-label="Form action">Form action</div></form>
+      <div class="custom" onclick="void 0" aria-label="Outer action">
+        <button type="button">Nested control</button>
+      </div>`,
+  }, scripts);
+  await browser.load('/');
+  const page = await browser.evaluate("lemmaPageMap.read({scope:'page'})", true);
+  assert.doesNotMatch(JSON.stringify(page), /FixturePrivateValue/);
+  for (const name of ['Open ••••', 'Credential label', 'Form action', 'Outer action']) {
+    const target = page.elements.find(entry => entry.role === 'clickable' && entry.name === name);
+    assert.ok(target, name);
+    const options = { action: 'click', snapshot: page.id, ref: target.ref };
+    const prepared = await browser.evaluate(`lemmaPageInput.handle('input-prepare', ${JSON.stringify(options)})`, true);
+    assert.ok(prepared, name);
+    assert.equal(prepared.eligible, false, name);
+    if (name === 'Credential label') assert.equal(prepared.sensitive, true);
+    assert.equal(await browser.evaluate(`lemmaPageInput.handle('input-validate', {ticket:${prepared.ticket}})`, true), null);
+  }
 });

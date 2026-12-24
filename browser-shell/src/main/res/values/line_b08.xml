@@ -1,0 +1,87 @@
+<resources>
+    <string name="line_tray_groups">Groups</string>
+    <string name="line_tray_new_group">New group</string>
+    <string name="line_tray_sort">Sort my open pages into groups</string>
+    <string name="line_tray_away">Put away</string>
+    <string name="line_tray_singles">Single pages</string>
+    <string name="line_tray_open">Open</string>
+    <string name="line_tray_moved">“%1$s” is put away</string>
+    <string name="line_tray_moved_count">%1$s are put away</string>
+    <string name="line_tray_restored">“%1$s” is back</string>
+    <string name="line_tray_limit">There isn’t room for all these pages. Close some pages and try again.</string>
+    <string name="line_tray_search_away">In a group you put away</string>
+    <string name="line_tray_group_today">today</string>
+    <string name="line_tray_group_yesterday">yesterday</string>
+    <string name="line_tray_group_since">%1$s, since %2$s</string>
+    <string name="line_tray_group_trail">%1$s, a trail since %2$s</string>
+    <string name="line_tray_trail_short">trail since %1$s</string>
+    <string name="line_tray_bulk_today">Bring back all of today</string>
+    <string name="line_tray_bulk_morning">Bring back all of this morning</string>
+    <string name="line_tray_bulk_yesterday">Bring back all of yesterday</string>
+    <string name="line_tray_closed_at">%1$s, %2$s</string>
+    <string name="line_tray_group_count">A group of %1$s</string>
+    <string name="line_band_description">%1$s, %2$s</string>
+    <string name="line_band_more">%1$d more</string>
+    <string name="line_tray_sort_count">%1$s, %2$s</string>
+    <string name="line_tray_sort_one_group">one group</string>
+    <string name="line_tray_sort_groups">%1$s groups</string>
+    <string name="line_tray_sort_note">Sorted on this phone by title and site.</string>
+    <string name="line_tray_sort_rename">Rename %1$s</string>
+    <string name="line_tray_sort_skip">Leave this group out</string>
+    <string name="line_tray_sort_duplicate">“%1$s” is open twice</string>
+    <string name="line_tray_sort_older">Close the older one?</string>
+    <string name="line_tray_sort_yes">Yes</string>
+    <string name="line_tray_sort_private">Private pages stay out</string>
+    <string name="line_tray_sort_cancel">Leave it as it is</string>
+    <string name="line_tray_sort_use">Use these</string>
+    <string name="line_tray_sort_use_count">Use these %1$s</string>
+    <string name="line_tray_sort_zero">No groups to suggest for these pages.</string>
+    <string name="line_tray_sort_done">%1$s are made</string>
+    <string name="line_tray_sort_one">One group is made</string>
+    <string name="line_tray_sort_closed">Older copies are closed</string>
+    <string name="line_tray_sort_stale">Your pages changed. Try again.</string>
+    <string name="line_tray_sort_added">Added to %1$s</string>
+    <string name="line_tray_another">Another name</string>
+    <string-array name="line_tray_numbers">
+        <item>zero</item><item>one</item><item>two</item><item>three</item><item>four</item><item>five</item>
+        <item>six</item><item>seven</item><item>eight</item><item>nine</item><item>ten</item>
+        <item>eleven</item><item>twelve</item>
+    </string-array>
+    <string name="line_tray_pages">%1$s pages</string>
+    <string name="line_tray_split">%1$s is taken apart</string>
+    <string name="line_tray_empty">Pages you put away will appear here.</string>
+    <string name="line_tray_both">Put both away</string>
+    <string name="line_tray_put_all">Put all %1$s away</string>
+    <string name="line_tray_by">If you do nothing, they’re put away on %1$s.</string>
+    <string name="line_tray_by_one">If you do nothing, it’s put away on %1$s.</string>
+    <string name="line_tray_change">Change name</string>
+    <string name="line_tray_last">Last on %1$s</string>
+    <string name="line_tray_unscrolled">never scrolled</string>
+    <string name="line_tray_begun">started</string>
+    <string name="line_tray_half">half way</string>
+    <string name="line_tray_nearly">nearly finished</string>
+    <string name="line_tray_unopened">not opened</string>
+    <string name="line_tray_read">read</string>
+    <string name="line_tray_group_time">%1$s, %2$s</string>
+    <plurals name="line_tray_minutes">
+        <item quantity="one">%1$d minute</item>
+        <item quantity="other">%1$d minutes</item>
+    </plurals>
+    <plurals name="line_tray_left">
+        <item quantity="one">%1$d minute left to read</item>
+        <item quantity="other">%1$d minutes left to read</item>
+    </plurals>
+    <string name="line_tray_task_detail">%1$s, %2$s</string>
+    <string name="line_tray_close_question">Close %1$d pages?</string>
+    <string name="line_tray_task_stays">“%1$s” and its pages stay open.</string>
+    <string name="line_multi_later">Read later</string>
+    <string name="line_multi_added">%1$s wait in your reading list</string>
+    <string name="line_multi_added_one">One page waits in your reading list</string>
+    <string name="line_multi_present">Already in your reading list</string>
+    <string name="line_multi_tutor">Give all %1$s to the tutor</string>
+    <string name="line_multi_tutor_title">Give to the tutor</string>
+    <string name="line_multi_sent">Given to the tutor</string>
+    <string name="line_tray_saved_copies">Saved copies</string>
+    <string name="line_tray_hit">Mentions “%1$s” once</string>
+    <string name="line_tray_hits">Mentions “%1$s” %2$d times</string>
+</resources>

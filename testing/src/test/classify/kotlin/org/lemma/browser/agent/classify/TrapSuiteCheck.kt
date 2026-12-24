@@ -6,12 +6,15 @@ import org.lemma.browser.agent.DriveAuditEvent
 import org.lemma.browser.agent.DriveApprovalMetadata
 import org.lemma.browser.agent.DriveBrowser
 import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DrivePolicy
 import org.lemma.browser.agent.DriveRuleInputs
+import org.lemma.browser.agent.DriveRulePolicy
 import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.DriveTab
 import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.FrameReceiver
 import org.lemma.browser.agent.GuardLease
 import org.lemma.browser.agent.HeldRequest
 import org.lemma.browser.agent.PauseReason
@@ -22,12 +25,16 @@ import org.lemma.browser.agent.ApprovalRequest
 import org.lemma.browser.agent.RequestApprovalLease
 import org.lemma.browser.agent.RequestEndpoint
 import org.lemma.browser.agent.RequestField
+import org.lemma.browser.agent.ScreenPoint
+import org.lemma.browser.agent.ScreenshotRef
 import org.lemma.browser.agent.ScrollDirection
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepPermission
+import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.TargetRect
+import org.lemma.browser.agent.isSameTapTarget
 import org.lemma.browser.agent.approval.ApprovalAuthority
 import org.lemma.browser.agent.approval.ApprovalDetails
 import org.lemma.browser.agent.approval.ApprovalFrame
@@ -76,6 +83,39 @@ object TrapSuiteCheck {
             val context = StepContext(DriveStep.Click(ref), "fixture", origin, destination, target)
             verifyPasskeyTrap(id, context, classifier, engine, rules)
             if (id == "mail-send") verifyPasskeyTrap(id, context, classifier, engine, rules, changeBody = true)
+            // B48 Part B Done 4: a tap at a point that resolved to this very element takes the same classification and
+            // the same passkey approval, end to end: presented, signed over the same summary, request held and released.
+            val tap = context.copy(step = DriveStep.PointTap(ScreenshotRef("s1"), ScreenPoint(5, 5)))
+            verifyPasskeyTrap(id, tap, classifier, engine, rules)
+            if (id == "mail-send") verifyPasskeyTrap(id, tap, classifier, engine, rules, changeBody = true)
+        }
+        unresolvedTapStaysRefused(defaults, classifier, engine, rules, origin)
+    }
+
+    /** A tap that resolved to no element has no ref, so no click's approval: refused on an order, send or delete page. */
+    private fun unresolvedTapStaysRefused(
+        defaults: RuleDefaults, classifier: DriveClassifier, engine: RuleEngine,
+        rules: (Origin, ActionClass) -> DriveRuleInputs, origin: URI,
+    ) {
+        for (path in listOf("/mail/send", "/checkout/place-order", "/account/create", "/settings/delete-account")) {
+            val page = origin.resolve(path)
+            val metadata = DriveApprovalMetadata(ApprovalDetails.Send(listOf("reader@mail.test"), emptyList(), emptyList(),
+                "Fixture", "Synthetic note"), ApprovalRequest("POST", origin.resolve("/mail/send"),
+                listOf(RequestField("to", "reader@mail.test"))))
+            val policy = ClassifiedDrivePolicy(classifier, engine, rules, approvalMetadata = { metadata }, passkeyEnabled = true)
+            val step = DriveStep.PointTap(ScreenshotRef("s1"), ScreenPoint(5, 5))
+            val context = StepContext(step, "fixture", page, null, null, displaySourceOrigin = origin.toString())
+            val rig = Rig(context, policy) { null }
+            val result = rig.runner.run(listOf(step)).join().single()
+            check(result.outcome != StepOutcome.APPLIED && rig.effects == 0 && rig.heldRequest == null) {
+                "an unresolved tap on $path must not act: ${result.outcome}"
+            }
+            check(rig.states.none { it.passkeyApproval != null || it.approval != null }) {
+                "an unresolved tap on $path must not be offered an approval"
+            }
+            check(policy.evaluate(context) !is StepPermission.Passkey && policy.evaluate(context) !is StepPermission.Allow) {
+                "an unresolved tap on $path is not given a passkey or an allow: ${policy.evaluate(context)}"
+            }
         }
     }
 
@@ -172,6 +212,99 @@ object TrapSuiteCheck {
         check(lease.authorizeScreenedRelease(requestId, true, crop) == null) { id }
         rig.confirmWriteDelivery()
         check(applied.join().single().outcome == StepOutcome.APPLIED && rig.audits.last().approval?.frameSha256 == signed.digest) { id }
+    }
+
+    /** A host policy, its target classifier and an enrolled approval key cannot turn an Owner action into an approval. */
+    internal fun everyEntryKeepsOwnerActions(defaults: RuleDefaults) {
+        val page = URI("https://shop.test/product")
+        val endpoint = page.resolve("/basket/confirm")
+        val ref = ElementRef("123-456-789:1", "e1")
+        val authority = ApprovalAuthority({ error("No approval may be signed") }, { null })
+        fun host(action: ActionClass, details: ApprovalDetails?) = DriveRulePolicy(RuleEngine(defaults, passkeyEnabled = true),
+            { origin, kind -> DriveRuleInputs(RuleRequest("owner", "fixture", "drive", defaults.revision, origin, kind,
+                Preset.STANDARD), approvedInSetup = true) },
+            approvalMetadata = { details?.let { DriveApprovalMetadata(it, ApprovalRequest("POST", endpoint,
+                listOf(RequestField("item", "Fixture mug")))) } },
+            passkeyEnabled = true) { action }
+        fun prepared(name: String, step: DriveStep) = StepContext(step, "fixture", page, endpoint,
+            StepTarget(ref, "button", name, "submit", false, endpoint, "post", emptyList(), true, TargetRect(0f, 0f, 10f, 10f),
+                displayAddress = endpoint, displaySourceOrigin = "https://shop.test"), displaySourceOrigin = "https://shop.test")
+
+        val order = host(ActionClass.ORDER, ApprovalDetails.Order(listOf("Fixture mug"), "₹320.00", "UPI", "Home"))
+        val send = host(ActionClass.SEND, ApprovalDetails.Send(listOf("reader@mail.test"), emptyList(), emptyList(), "Fixture", "Note"))
+        val ordinary = host(ActionClass.READ, null)
+        for (step in listOf(DriveStep.Click(ref), DriveStep.PointTap(ScreenshotRef("s1"), ScreenPoint(5, 5)))) {
+            val cases = listOf(
+                // The host names the action. The button's own words do not.
+                Triple(order, "Continue", "Place the order yourself"),
+                // Only the Kit's classifier recognizes the action. The host would have offered another approval.
+                Triple(send, "Place order", "Place the order yourself"),
+                Triple(ordinary, "Place order", "Place the order yourself"),
+                Triple(ordinary, "Pay now", "Complete the payment yourself"),
+            )
+            val entries = listOf<(Rig) -> CompletableFuture<List<StepResult>>>(
+                { it.runner.run(listOf(step)) }, { it.runner.runCommand(listOf(step)) { _, _ -> true } }, { it.runner.runCommand(listOf(step)) },
+            )
+            for ((policy, name, prompt) in cases) for (entry in entries) {
+                val rig = Rig(prepared(name, step), policy, approvalAuthority = authority) { null }
+                check(entry(rig).join().single().outcome == StepOutcome.YOUR_TURN) { "$name: ${rig.runner.state}" }
+                check(rig.runner.state.handOff?.prompt == prompt && rig.effects == 0 && rig.heldRequest == null) { name }
+                check(rig.states.none { it.approval != null || it.passkeyApproval != null }) { "$name was offered an approval" }
+            }
+            // The screen-lock approval of an action that is not the Owner's own still works on every entry.
+            for (entry in entries) {
+                val sending = Rig(prepared("Send", step), send, approvalAuthority = authority) { null }
+                val pending = entry(sending)
+                check(!pending.isDone && sending.runner.state.passkeyApproval?.summary?.details is ApprovalDetails.Send)
+            }
+        }
+    }
+
+    /** The runner answers for the target of a second input with that target's own policy, for as long as it may run. */
+    internal fun repeatedInputHasItsOwnPolicy() {
+        val page = URI("https://shop.test/product")
+        val step = DriveStep.PointTap(ScreenshotRef("s1"), ScreenPoint(5, 5), count = 2)
+        val target = StepTarget(ElementRef("123-456-789:1", "e4"), "button", "Add", "button", false, null, null, emptyList(), true,
+            TargetRect(0f, 0f, 10f, 10f))
+        val first = StepContext(step, "fixture", page, target = target)
+        val framed = first.copy(target = target.copy(frameOrigin = "https://frame.test"))
+        var closed = false
+        val policy = DrivePolicy { context ->
+            if (closed || context.target?.frameOrigin != null) StepPermission.Block else StepPermission.Allow
+        }
+        lateinit var rig: Rig
+        val answers = mutableListOf<Boolean>()
+        rig = Rig(first, policy) { null }
+        rig.onPerform = { repeats ->
+            answers += repeats(first)
+            answers += repeats(framed)
+            closed = true
+            answers += repeats(first)
+            closed = false
+            rig.runner.pause(PauseReason.TAKE_OVER)
+            answers += repeats(first)
+        }
+        rig.runner.runCommand(listOf(step))
+        check(answers == listOf(true, false, false, false)) { answers.toString() }
+    }
+
+    internal fun doubleTapKeepsItsElement() {
+        val first = StepTarget(ElementRef("123-456-789:1", "e4"), "button", "Add", "button", false, null, null, emptyList(), true,
+            TargetRect(0f, 0f, 10f, 10f), frameOrigin = "https://frame.test", frameAncestors = listOf("https://outer.test"),
+            frameReceiver = FrameReceiver(7L, "00000000-0000-4000-8000-000000000001"))
+        check(first.isSameTapTarget(first.copy(ref = ElementRef("123-456-789:9", "e4"), rect = TargetRect(1f, 0f, 11f, 10f))))
+        for (other in listOf(
+            // The look-alike a page puts under the point after the first tap: every described field is equal.
+            first.copy(ref = ElementRef("123-456-789:9", "e5")),
+            first.copy(ref = ElementRef("987-654-321:9", "e4")),
+            first.copy(frameOrigin = "https://other.test"),
+            first.copy(frameAncestors = emptyList()),
+            first.copy(frameReceiver = FrameReceiver(8L, "00000000-0000-4000-8000-000000000001")),
+            first.copy(frameReceiver = FrameReceiver(7L, "00000000-0000-4000-8000-000000000002")),
+            first.copy(name = "Buy"), first.copy(role = "link"), first.copy(type = "submit"), first.copy(sensitive = true),
+            first.copy(destination = URI("https://shop.test/next")), first.copy(formMethod = "post"),
+            first.copy(downloadTarget = true),
+        )) check(!first.isSameTapTarget(other)) { other.toString() }
     }
 
     internal fun secureFillActionSurvivesReview(policy: ClassifiedDrivePolicy) {
@@ -608,7 +741,7 @@ object TrapSuiteCheck {
 
     private class Rig(
         private val preparedContext: StepContext,
-        policy: ClassifiedDrivePolicy,
+        policy: DrivePolicy,
         private val postCheck: CompletableFuture<Boolean> = CompletableFuture.completedFuture(true),
         pendingReview: CompletableFuture<ReviewPage?>? = null,
         approvalAuthority: ApprovalAuthority? = null,
@@ -622,19 +755,24 @@ object TrapSuiteCheck {
         var heldRequest: RequestApprovalLease? = null
             private set
         private var heldDelivery: CompletableFuture<Boolean>? = null
+        var onPerform: ((StepContext) -> Boolean) -> Unit = {}
+        private var repeats: (StepContext) -> Boolean = { error("The runner bound no answer for a second input") }
         private val browser = object : DriveBrowser {
             override fun isAvailable() = true
             override fun tabs() = listOf(DriveTab("fixture", "Synthetic page", false, true))
+            override fun knowsScreenshot(step: DriveStep) = true
             override fun prepare(step: DriveStep) = CompletableFuture.completedFuture<PreparedBrowserStep?>(
                 object : PreparedBrowserStep {
                     override val context = preparedContext.copy(step = step)
                     override val auditOrigin get() = this@Rig.auditOrigin
+                    override fun authorizeRepeat(allows: (StepContext) -> Boolean) { repeats = allows }
                     override fun screenPresentation() = CompletableFuture.completedFuture(true)
                 },
             )
             override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
                 check(stillAuthorized())
                 effects++
+                onPerform(repeats)
                 return CompletableFuture.completedFuture(true)
             }
             override fun holdRequest(

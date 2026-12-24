@@ -2,6 +2,8 @@
 package org.lemma.browser.agent
 
 import org.lemma.browser.agent.approval.ApprovalDetails
+import org.lemma.browser.agent.tabs.DriveTabBinding
+import org.lemma.browser.agent.tabs.PersonalReadGate
 import org.lemma.browser.agent.approval.ApprovalSummary
 import org.lemma.browser.agent.media.MediaSource
 import org.lemma.browser.rules.ActionClass
@@ -10,6 +12,7 @@ import org.lemma.browser.rules.Origin
 import org.lemma.browser.rules.PasskeyRequirement
 import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.rules.RuleRequest
+import org.lemma.browser.rules.RuleScope
 import org.lemma.browser.rules.ScopedRule
 import org.lemma.browser.rules.SignedRelaxation
 import org.lemma.browser.rules.SignedSiteGrant
@@ -41,6 +44,7 @@ class DriveRulePolicy private constructor(
     private val passkeyEnabled: Boolean,
     private val classifyTarget: (StepTarget) -> ActionClass?,
     internal val secureFill: SecureFill?,
+    private val personalReadGate: PersonalReadGate? = null,
 ) : DrivePolicy {
     constructor(
         engine: RuleEngine,
@@ -60,7 +64,19 @@ class DriveRulePolicy private constructor(
 
     /** The Drive host installs its trusted ports before constructing the seat. */
     fun withSecureFill(fill: SecureFill): DriveRulePolicy =
-        DriveRulePolicy(engine, inputs, expectedScriptWrite, approvalMetadata, passkeyEnabled, classifyTarget, fill)
+        DriveRulePolicy(engine, inputs, expectedScriptWrite, approvalMetadata, passkeyEnabled, classifyTarget, fill,
+            personalReadGate)
+
+    /**
+     * Live authenticated host callback, not a profile-switch capability or a remembered B50
+     * approval. The same site-specific check runs for every attempted Personal step.
+     */
+    fun withPersonalReadGate(
+        currentProfile: (String) -> DriveTabBinding?,
+        allowsRead: (DriveTabBinding, Origin) -> Boolean,
+        onReadNeeded: (DriveTabBinding, Origin) -> Unit = { _, _ -> },
+    ): DriveRulePolicy = DriveRulePolicy(engine, inputs, expectedScriptWrite, approvalMetadata,
+        passkeyEnabled, classifyTarget, secureFill, PersonalReadGate(currentProfile, allowsRead, onReadNeeded))
 
     internal data class SecureRule(val request: RuleRequest, val requirement: PasskeyRequirement)
 
@@ -90,6 +106,7 @@ class DriveRulePolicy private constructor(
     }
 
     override fun evaluate(context: StepContext): StepPermission {
+        if (personalReadGate?.allows(context) == false) return StepPermission.Block
         if (context.step is DriveStep.SecureFill) {
             return if (secureFill != null) SecureFillPermission(this) else StepPermission.Block
         }
@@ -97,19 +114,32 @@ class DriveRulePolicy private constructor(
         return if (context.step == DriveStep.ReadMap && secureFill != null) SecureFillPermission(this, decision) else decision
     }
 
+    /** The host's classifier reads every name of a control, and the strictest answer holds. */
     private fun evaluateOrdinary(context: StepContext): StepPermission {
+        fun classes(target: StepTarget?): List<ActionClass?> = if (target == null) listOf(null) else
+            (listOf(target) + target.unproved?.names.orEmpty().map { target.copy(name = it) }).map(classifyTarget).distinct()
+        val reached = classes(context.onReachedControl()?.target)
+        return classes(context.target).flatMap { own -> reached.map { evaluateAs(context, own, it) } }.strictest()
+    }
+
+    private fun evaluateAs(context: StepContext, classified: ActionClass?, reached: ActionClass?): StepPermission {
         val target = context.target
-        val classified = target?.let(classifyTarget)
-        val veto = classified?.takeIf {
-            it.permanentlyBlocked || it.requiresPasskey || it == ActionClass.SIGN_IN || it == ActionClass.UPLOAD
-        }
+        val dragged = context.step.kind == StepKind.POINT_DRAG
+        // Enter needs what a tap on the button it presses needs. A drag may end on any control but an order or a payment.
+        if (target?.reached != null && reached == null && !dragged) return StepPermission.Block
+        fun vetoes(action: ActionClass) = action.permanentlyBlocked || action.requiresPasskey ||
+            action == ActionClass.SIGN_IN || action == ActionClass.UPLOAD
+        val veto = reached?.takeIf { if (dragged) it == ActionClass.ORDER || it == ActionClass.PAYMENT else vetoes(it) }
+            ?: classified?.takeIf(::vetoes)
+        // B48: every step kind is named here. A point step on an element is classified, site-listed, approved
+        // and request-gated as the ref step on that element would be (CLICK); it never falls to NAVIGATE.
         val action = veto ?: when (context.step.kind) {
-            StepKind.TYPE, StepKind.SELECT, StepKind.CHECK -> ActionClass.FIELD_EDIT
+            StepKind.TYPE, StepKind.SELECT, StepKind.CHECK, StepKind.TYPE_FOCUSED -> ActionClass.FIELD_EDIT
             StepKind.DOWNLOAD -> if (target?.downloadTarget == true && classified == ActionClass.DOWNLOAD) {
                 ActionClass.DOWNLOAD
             } else return StepPermission.Block
-            StepKind.SCROLL, StepKind.READ_MAP -> ActionClass.READ
-            StepKind.CLICK -> {
+            StepKind.SCROLL, StepKind.READ_MAP, StepKind.POINT_SCROLL, StepKind.WAIT -> ActionClass.READ
+            StepKind.CLICK, StepKind.POINT_TAP -> {
                 if (target == null || classified == null) return StepPermission.Block
                 when {
                     !target.previewComplete -> return StepPermission.Block
@@ -118,10 +148,29 @@ class DriveRulePolicy private constructor(
                     else -> classified
                 }
             }
+            // A drag moves something already on the page. It cannot submit or navigate, so it is a field edit on
+            // a range or checkbox-like control and a read otherwise.
+            StepKind.POINT_DRAG -> {
+                if (target == null || classified == null || !target.previewComplete) return StepPermission.Block
+                if (classified == ActionClass.FIELD_EDIT) ActionClass.FIELD_EDIT else ActionClass.READ
+            }
+            // A key acts on the verified recipient. Enter in a form is that form's submit; Enter on a link is a
+            // navigation; anything else is a read-class UI action. No recipient, no key.
+            StepKind.KEY -> {
+                if (target == null || classified == null || !target.previewComplete) return StepPermission.Block
+                val key = (context.step as? DriveStep.Key)?.key
+                when {
+                    target.formMethod != null && (key == DriveKey.ENTER ||
+                        key == DriveKey.SPACE && target.role.equals("button", ignoreCase = true)) -> ActionClass.FORM_SUBMIT
+                    target.destination != null && key == DriveKey.ENTER && classified == ActionClass.READ -> ActionClass.NAVIGATE
+                    classified == ActionClass.FIELD_EDIT && key == DriveKey.SPACE -> ActionClass.FIELD_EDIT
+                    else -> ActionClass.READ
+                }
+            }
             else -> ActionClass.NAVIGATE
         }
         val manualOrder = action == ActionClass.ORDER &&
-            (!passkeyEnabled || approvalMetadata == null || context.step !is DriveStep.Click)
+            (!passkeyEnabled || approvalMetadata == null || context.step.clickTargetRef(target) == null)
         if (manualOrder || action in setOf(ActionClass.PAYMENT, ActionClass.SENSITIVE_INPUT, ActionClass.SIGN_IN)) {
             return StepPermission.YourTurn(
                 when (action) {
@@ -143,13 +192,21 @@ class DriveRulePolicy private constructor(
                     mediaRules.grants, mediaRules.revokedGrantIds, hasMediaLicenceHint = evidence.hasLicenceHint) != Decision.ALLOW
             ) return StepPermission.Block
         }
-        if (action.requiresPasskey) return if (passkeyEnabled) evaluatePasskey(context, source, action) else StepPermission.Block
+        if (action.requiresPasskey) return if (passkeyEnabled && target?.frameOrigin == null) {
+            evaluatePasskey(context, source, action)
+        } else StepPermission.Block
         val awaitRequest = action == ActionClass.FORM_SUBMIT
         val expected = if (awaitRequest && target?.formMethod == null) {
             expectedScriptWrite(context) ?: return StepPermission.Block
         } else null
         val destination = (expected?.uri ?: context.destination)?.let { it.httpsDriveOrigin() ?: return StepPermission.Block }
-        val permissions = listOfNotNull(source, destination).distinct().associateWith { evaluateOrigin(it, action) }
+        // B48 Part E: a target in a cross-origin frame is also judged by the frame's own origin.
+        val frame = target?.frameOrigin?.let { origin -> Origin.parse(origin) ?: return StepPermission.Block }
+        val ancestors = target?.frameAncestors.orEmpty().map { Origin.parse(it) ?: return StepPermission.Block }
+        if (frame != null && awaitRequest && (target?.frameReceiver == null || target.formMethod == null)) {
+            return StepPermission.Block
+        }
+        val permissions = (listOfNotNull(source, frame, destination) + ancestors).distinct().associateWith { evaluateOrigin(it, action) }
         if (permissions.values.any { it == StepPermission.Block }) return StepPermission.Block
         val asks = permissions.mapNotNull { (origin, permission) ->
             (permission as? StepPermission.Ask)?.let { origin to it }
@@ -162,12 +219,14 @@ class DriveRulePolicy private constructor(
 
     private fun evaluatePasskey(context: StepContext, source: Origin, action: ActionClass): StepPermission {
         val sourceRules = rulesFor(source, action) ?: return StepPermission.Block
-        val click = context.step as? DriveStep.Click ?: return StepPermission.Block
         val target = context.target ?: return StepPermission.Block
+        // A tap at a point that resolved to an element takes the passkey approval of the ref click on it; one that
+        // resolved to nothing has no ref and stays refused.
+        val clickRef = context.step.clickTargetRef(target) ?: return StepPermission.Block
         val stepId = context.approvalStepId ?: return StepPermission.Block
         val binder = context.approvalRequestBinder ?: return StepPermission.Block
         val visibleSource = context.page.screenedDriveOrigin() ?: return StepPermission.Block
-        if (target.sensitive || !target.previewComplete || target.ref != click.target ||
+        if (target.sensitive || !target.previewComplete || target.ref != clickRef ||
             context.displaySourceOrigin != visibleSource
         ) return StepPermission.Block
 
@@ -196,7 +255,7 @@ class DriveRulePolicy private constructor(
             endpoint
         }
         val summary = try {
-            ApprovalSummary(sourceRules.request.sessionId, stepId, context.tabId, source, click.target,
+            ApprovalSummary(sourceRules.request.sessionId, stepId, context.tabId, source, clickRef,
                 metadata.details, commitment)
         } catch (_: IllegalArgumentException) {
             return StepPermission.Block
@@ -232,6 +291,48 @@ class DriveRulePolicy private constructor(
         }
     }
 
+    /**
+     * B50: the live upload rule for one approved file, for every origin that would receive it. An origin without a
+     * rule is a block.
+     */
+    internal fun allowsApprovedUpload(origins: List<String>): Boolean =
+        origins.isNotEmpty() && origins.distinct().all { Origin.parse(it)?.let(::allowsOwnerUpload) == true }
+
+    /**
+     * The defaults block every upload that nobody approved. The Owner's exact claim answers that default and nothing
+     * else: the task's preset, the site's group and the Owner's own site and session rules still decide. Putting a
+     * file in a field is an edit of that site, so a site or a task that may not be edited refuses the file too.
+     */
+    private fun allowsOwnerUpload(origin: Origin): Boolean {
+        if (evaluateOrigin(origin, ActionClass.UPLOAD) != StepPermission.Block) return true
+        val rules = rulesFor(origin, ActionClass.UPLOAD) ?: return false
+        val request = rules.request
+        fun permits(rule: ScopedRule?, scope: RuleScope): Boolean = rule == null || rule.ownerId == request.ownerId &&
+            rule.origin == origin && rule.action == ActionClass.UPLOAD && rule.scope == scope &&
+            rule.sessionId == request.sessionId.takeIf { scope == RuleScope.SESSION } &&
+            rule.decision != Decision.BLOCKED && rule.decision != Decision.PASSKEY
+        return rules.relaxation == null && permits(rules.site, RuleScope.SITE) && permits(rules.session, RuleScope.SESSION) &&
+            evaluateOrigin(origin, ActionClass.FIELD_EDIT) != StepPermission.Block
+    }
+
     private fun rulesFor(origin: Origin, action: ActionClass): DriveRuleInputs? =
         inputs(origin, action)?.takeIf { it.request.origin == origin && it.request.action == action }
+}
+
+/** The strictest of several answers for one step. An approval is remembered only where every answer remembers the same. */
+private fun List<StepPermission>.strictest(): StepPermission {
+    val strictest = maxBy {
+        when (it) {
+            StepPermission.Allow -> 0
+            is StepPermission.AllowRequest -> 1
+            is StepPermission.Ask -> if (it.awaitRequest) 3 else 2
+            is StepPermission.Passkey -> 4
+            is StepPermission.YourTurn -> 6
+            else -> 5
+        }
+    }
+    val asks = filterIsInstance<StepPermission.Ask>()
+    return if (strictest is StepPermission.Ask && asks.distinctBy { it.sessionKey }.size > 1) {
+        strictest.copy(sessionKey = null, sessionOrigins = emptyList())
+    } else strictest
 }

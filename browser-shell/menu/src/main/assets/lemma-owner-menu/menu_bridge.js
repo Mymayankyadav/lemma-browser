@@ -54,14 +54,32 @@
     return current;
   }
 
-  // Only the isolated actor for a trusted context gesture needs a native port.
-  globalThis.lemmaOwnerMenuPost = value => {
+  function post(value) {
+    if (shown) (port ?? connect()).postMessage(value);
+  }
+
+  // Only the isolated actor for a trusted context gesture needs a native port. A document without an address
+  // of its own (a srcdoc frame, a scripted pop-up) has no menu here. It only reports that it was edited.
+  if (location.protocol !== 'about:') globalThis.lemmaOwnerMenuPost = value => {
     if (!shown || typeof value !== 'string') return;
-    (port ?? connect()).postMessage(value);
+    post(value);
     let target;
     try { target = JSON.parse(value); } catch { return; }
     if (target?.type === 'context' && target.targetType === 'image' && target.live) rememberImage(target.token);
   };
+  // A native profile switch needs only a boolean "unsaved input" signal.
+  // Never send a field name or value, and ignore untrusted/scripted edits.
+  addEventListener('input', event => {
+    if (!event.isTrusted) return;
+    const editor = event.composedPath?.()[0] ?? event.target;
+    // A closed shadow root exposes only its host. A trusted composed input
+    // is enough to protect the draft even when the editor itself is opaque.
+    if (editor instanceof HTMLInputElement || editor instanceof HTMLTextAreaElement ||
+        editor instanceof HTMLSelectElement || editor?.isContentEditable ||
+        (event.composed && editor instanceof Element)) {
+      post('{"type":"dirty"}');
+    }
+  }, true);
   addEventListener('pageshow', () => { shown = true; });
   addEventListener('pagehide', () => {
     shown = false;

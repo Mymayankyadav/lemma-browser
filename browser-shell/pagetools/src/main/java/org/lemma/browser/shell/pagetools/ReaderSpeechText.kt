@@ -41,7 +41,9 @@ internal data class SpeechPosition(val sentence: Int, val offsetMillis: Long)
 
 internal class ListenCursor(private val sentenceCount: Int) {
     private val ends = mutableListOf<Long>()
-    val renderedCount get() = ends.size
+    var firstSentence = 0
+        private set
+    val renderedCount get() = firstSentence + ends.size
     val renderedMillis get() = ends.lastOrNull() ?: 0L
     val fullyRendered get() = renderedCount == sentenceCount
     var playing = false
@@ -57,13 +59,21 @@ internal class ListenCursor(private val sentenceCount: Int) {
         moveTo(positionMillis)
     }
 
-    fun startOf(sentence: Int): Long = ends.getOrNull(sentence - 1) ?: 0L
+    fun startOf(sentence: Int): Long = ends.getOrNull(sentence - firstSentence - 1) ?: 0L
 
     fun point(): SpeechPosition? {
         if (positionMillis >= renderedMillis) return null
         val result = ends.binarySearch(positionMillis + 1)
-        val sentence = if (result >= 0) result else -result - 1
+        val sentence = firstSentence + if (result >= 0) result else -result - 1
         return SpeechPosition(sentence, positionMillis - startOf(sentence))
+    }
+
+    /** A different voice has different audio lengths. Keep its first logical sentence, not old times. */
+    fun resetFrom(sentence: Int) {
+        ends.clear()
+        firstSentence = sentence.coerceIn(0, (sentenceCount - 1).coerceAtLeast(0))
+        positionMillis = 0L
+        playing = false
     }
 
     fun play() {
@@ -72,6 +82,14 @@ internal class ListenCursor(private val sentenceCount: Int) {
     }
 
     fun pause() { playing = false }
+    /** The first sentence beyond the prepared audio can be selected while it is being synthesized. */
+    val currentSentence get() = (point()?.sentence ?: renderedCount).coerceAtMost(lastSentence)
+    val lastSentence get() = minOf(renderedCount, (sentenceCount - 1).coerceAtLeast(0))
+
+    fun selectSentence(index: Int) {
+        moveTo(startOf(index.coerceIn(0, lastSentence)))
+    }
+
     fun seek(seconds: Int) { moveTo(positionMillis + seconds * 1000L) }
 
     fun moveTo(millis: Long) {

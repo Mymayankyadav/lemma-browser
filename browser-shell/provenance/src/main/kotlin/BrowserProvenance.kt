@@ -4,6 +4,11 @@ package org.lemma.browser.shell.provenance
 import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
+import android.view.View
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.companion.CompanionBrowser
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import android.net.Uri
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -40,7 +45,9 @@ class BrowserProvenance(
 ) : AutoCloseable {
     private val images = BrowserProvenanceImages(activity, ::ensureMenuExtension)
     private val findImage: (MenuContext) -> Unit = { findSource(ProvenanceSelection.Page(it)) }
-    private var dialog: AlertDialog? = null
+    private val line get() = BrowserChromePreferences(activity).lineLook
+    private var dialog: Dialog? = null
+    private var places: LineSheet? = null
     private var run: ProvenanceRun? = null
     private var reading: CompletableFuture<*>? = null
     private var generation = 0
@@ -149,10 +156,23 @@ class BrowserProvenance(
         !closed && this.generation == generation && browser.selectedPersonalTab() == tab &&
             !activity.isFinishing && !activity.isDestroyed
 
-    private fun progress(message: Int) = show(V12AlertBuilder(activity).setTitle(R.string.provenance_title)
+    private fun showLine(content: View, detail: CharSequence? = null): Dialog {
+        dialog?.dismiss()
+        val next = LineSheet(activity, activity.getText(R.string.provenance_title), content, detail)
+        dialog = next
+        next.setOnDismissListener { if (dialog === next) stop() }
+        next.show()
+        return next
+    }
+
+    private fun progress(message: Int): Dialog = if (line) showLine(LineRows.list(activity, listOf(
+        LineRows.row(activity, activity.getText(android.R.string.cancel), onTap = ::stop),
+    )), activity.getText(message)) else show(V12AlertBuilder(activity).setTitle(R.string.provenance_title)
         .setMessage(message).setNegativeButton(android.R.string.cancel) { _, _ -> stop() })
 
-    private fun unavailable() = show(V12AlertBuilder(activity).setTitle(R.string.provenance_title)
+    private fun unavailable(): Dialog = if (line) showLine(LineRows.list(activity, listOf(
+        LineRows.row(activity, activity.getText(R.string.provenance_close), onTap = ::stop),
+    )), activity.getText(R.string.provenance_unavailable)) else show(V12AlertBuilder(activity).setTitle(R.string.provenance_title)
         .setMessage(R.string.provenance_unavailable).setNegativeButton(R.string.provenance_close, null))
 
     private fun show(builder: AlertDialog.Builder): AlertDialog {
@@ -170,8 +190,11 @@ class BrowserProvenance(
         reading = null
         run?.close()
         run = null
-        dialog?.dismiss()
+        places?.dismiss()
+        places = null
+        val active = dialog
         dialog = null
+        active?.dismiss()
     }
 
     override fun close() {

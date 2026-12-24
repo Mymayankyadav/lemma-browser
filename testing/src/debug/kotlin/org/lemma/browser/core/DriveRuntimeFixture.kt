@@ -4,6 +4,7 @@ package org.lemma.browser.core
 import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.SystemClock
 import org.lemma.browser.agent.AndroidDriveScheduler
 import org.lemma.browser.agent.DriveAudit
 import org.lemma.browser.agent.DriveGeckoView
@@ -27,6 +28,7 @@ import org.lemma.browser.agent.payment.PaymentHandover
 import org.lemma.browser.agent.payment.PaymentStatus
 import org.lemma.browser.agent.payment.PaymentStepAudit
 import org.lemma.browser.agent.payment.paymentBrowser
+import org.lemma.browser.agent.visual.DriveScreenshot
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.approvals.completeMapRead
@@ -49,6 +51,9 @@ import java.util.concurrent.Executor
 /** Gives Drive instrumentation the runtime already owned by the debug browser activity. */
 object DriveRuntimeFixture {
     fun runtime(context: Context): GeckoRuntime = BrowserRuntime.personalFixtureRuntime(context)
+
+    fun hasScreenshot(browser: GeckoDriveBrowser, ref: org.lemma.browser.agent.ScreenshotRef): Boolean =
+        browser.screenshots.get(ref) != null
 
     /** Use the real payment and network boundaries with a policy limited to the loopback fixture. */
     fun gatewayCheckout(
@@ -245,6 +250,7 @@ object DriveRuntimeFixture {
 
     class ProofTrace {
         private val stages = ArrayDeque<String>()
+        private var delayedValidationPostedAt: Long? = null
         private var hitDelayMillis = 0L
         private var pressedDelayMillis = 0L
         var validations = 0
@@ -271,7 +277,11 @@ object DriveRuntimeFixture {
         fun attach(session: GeckoSession, extension: WebExtension) {
             val mapper = session.webExtensionController.getMessageDelegate(extension, "lemma.page_map") as PageMapper
             mapper.proofReplyDelayMillis = { operation ->
-                if (operation == "input-validate") validations++
+                if (operation == "input-validate") {
+                    validations++
+                    // The mapper invokes this hook after posting and before delaying the reply.
+                    delayedValidationPostedAt = if (hitDelayMillis > 0) SystemClock.uptimeMillis() else null
+                }
                 if (operation == "input-hit") hitRequests++
                 if (operation == "input-validate" && hitDelayMillis > 0) {
                     val delay = hitDelayMillis
@@ -287,7 +297,14 @@ object DriveRuntimeFixture {
             }
             mapper.onProofResult = { operation, status ->
                 if (operation != "input-locate" && operation != "read") {
-                    val stage = "$operation=$status"
+                    // Observe the raw reply separately from the eventual refusal or tap report.
+                    val posted = delayedValidationPostedAt
+                    val timing = if (posted != null && (operation == "input-validate" ||
+                        operation == "input-dispatch" || operation == "native-tap")) {
+                        if (operation != "input-validate") delayedValidationPostedAt = null
+                        " (+${SystemClock.uptimeMillis() - posted}ms from validate post)"
+                    } else ""
+                    val stage = "$operation=$status$timing"
                     if (stages.lastOrNull() != stage) {
                         if (stages.size == 32) stages.removeFirst()
                         stages.addLast(stage)
@@ -330,20 +347,43 @@ object DriveRuntimeFixture {
         }
     }
 
+    /** Cancel in the UI turn after audit, before the map port can acknowledge the publication. */
+    fun cancelPublishingCapture(browser: GeckoDriveBrowser, previous: DriveScreenshot): CompletableFuture<Boolean> {
+        val binding = checkNotNull(browser.readBinding())
+        val result = CompletableFuture<Boolean>()
+        var captured: DriveScreenshot? = null
+        lateinit var read: CompletableFuture<MappedPage>
+        read = guardedRead(browser, binding, PageRead(screenshot = true, publish = true), allowRead, {}, {
+            AndroidDriveScheduler().after(0) {
+                val next = captured
+                val cancelled = read.cancel(false)
+                result.complete(cancelled && next != null && next !== previous && next.pixels.isRecycled &&
+                    browser.screenshots.get(next.ref) == null && browser.screenshots.latest(binding.context.tabId) === previous &&
+                    !previous.pixels.isRecycled)
+            }
+        }, { captured = it.visual }) { true }
+        return result
+    }
+
     private fun guardedRead(
         browser: GeckoDriveBrowser, binding: GeckoDriveBrowser.ReadBinding, request: PageRead, guard: DriveGuard,
-        screenshot: (Bitmap?) -> Unit, audit: DriveAudit, authorized: () -> Boolean,
+        screenshot: (Bitmap?) -> Unit, audit: DriveAudit, captured: (MappedPage) -> Unit = {}, authorized: () -> Boolean,
     ): CompletableFuture<MappedPage> {
         val scheduler = AndroidDriveScheduler()
         val ui = Executor { task -> scheduler.dispatch(task::run) }
-        val reply = CompletableFuture<MappedPage>()
+        val reply = browser.readReply(binding, request, authorized)
         var lease: GuardLease? = null
         var page: MappedPage? = null
         fun current() = browser.readBinding() == binding && authorized()
         fun publish(publication: PageMapper.ReadPublication?) {
             val verified = publication?.takeIf { current() }
             if (verified == null) runCatching { lease?.cancel() }
-            runCatching { audit.completeMapRead(binding.context, page, verified, reply) }
+            runCatching {
+                if (request.publish) {
+                    browser.watchPublication(reply, page)
+                    audit.completeMapRead(binding.context, page, verified, reply, publish = browser::publishedPage)
+                } else audit.completeMapRead(binding.context, page, verified, reply)
+            }
         }
         try {
             guard.arm(binding.context).thenComposeAsync<PageMapper.ReadPublication?>({ armed ->
@@ -351,6 +391,7 @@ object DriveRuntimeFixture {
                 if (armed == null || !current()) CompletableFuture.completedFuture(null)
                 else browser.read(binding, request).thenCompose { loaded ->
                     page = loaded
+                    captured(loaded)
                     screenshot(loaded.screenshot)
                     browser.validateReadAfterGuard(binding, loaded, armed, ::current)
                 }

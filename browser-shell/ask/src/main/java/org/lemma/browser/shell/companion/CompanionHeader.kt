@@ -4,6 +4,8 @@ package org.lemma.browser.shell.companion
 import android.app.Activity
 import android.app.Dialog
 import android.content.Context
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.Switch
@@ -75,4 +77,66 @@ internal fun companionOverflow(
     dialog = v12SheetDialog(activity, palette, activity.getString(R.string.b45_menu_title),
         activity.getString(R.string.b45_close), content, secure = false)
     return dialog
+}
+
+/** Task status is supplied by the trusted host; no browser attachment is inferred here. */
+sealed interface DriveTaskHeaderState {
+    data object Planning : DriveTaskHeaderState
+    data class PausedTabs(val total: Int, val privateCount: Int) : DriveTaskHeaderState {
+        init { require(total >= 0 && privateCount in 0..total) }
+    }
+    data class PausedDecisions(val count: Int) : DriveTaskHeaderState {
+        init { require(count > 0) }
+    }
+}
+
+fun DriveTaskHeaderState.description(): String = when (this) {
+    DriveTaskHeaderState.Planning -> "Planning · No active Drive session"
+    is DriveTaskHeaderState.PausedTabs -> "Paused · $total ${if (total == 1) "tab" else "tabs"} · $privateCount private"
+    is DriveTaskHeaderState.PausedDecisions -> "Paused · $count ${if (count == 1) "decision" else "decisions"} waiting"
+}
+
+/** Native header for a host-owned task, independent of any selected browser tab. */
+fun driveTaskHeader(context: Context, name: String, state: DriveTaskHeaderState, stop: () -> Unit): LinearLayout {
+    val palette = V12Tokens.palette(context)
+    val line = BrowserChromePreferences(context).lineLook
+    return LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        isSaveFromParentEnabled = false
+        if (line) {
+            background = context.lineShape(LineFill.marigold, 22)
+            setPadding(context.dp(16), context.dp(10), context.dp(16), context.dp(10))
+        }
+        addView(TextView(context).apply {
+            text = name
+            if (line) lineAppearance(LineTypes.section, LineWords.onGold) else v12Text(palette.text, 16f, 600)
+        })
+        addView(TextView(context).apply {
+            text = state.description()
+            if (line) lineAppearance(LineTypes.second, LineWords.onGold) else v12Text(palette.muted, 14f, 500)
+        })
+        addView(android.widget.Button(context).apply {
+            text = context.getString(R.string.companion_stop)
+            isAllCaps = false
+            minimumHeight = context.dp(48)
+            if (line) {
+                lineAppearance(LineTypes.button, LineWords.buttonWords)
+                background = context.lineShape(LineFill.fieldButton, 26)
+                minimumHeight = context.dp(52)
+            }
+            setOnClickListener {
+                if (isEnabled) {
+                    isEnabled = false
+                    stop()
+                }
+            }
+        })
+    }
+}
+
+/** B51 disclosure is deliberately separate from the saved Personal Companion header. */
+internal object PrivateCompanionHeader {
+    const val TITLE = "Private · Not saved in Lemma"
+    const val DISCLOSURE = "Like any external chat, Claude may retain information it processes under its own settings."
+    fun tabLine(number: Int) = "Private tab $number · Live chat only"
 }

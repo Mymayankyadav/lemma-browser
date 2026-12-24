@@ -58,8 +58,14 @@ internal fun classifiedRunner(
         { steps, canRead ->
             refs.clear()
             val binding = browser.readBinding()
-            if (binding == null || !canRead(binding.context)) CompletableFuture.completedFuture(Unit)
-            else refs.capture(steps, browser::prepare)
+            if (binding == null) CompletableFuture.completedFuture(Unit)
+            else refs.capture(steps) { step ->
+                // Capture is sequential. An earlier asynchronous preparation may outlive the
+                // document, its policy, or the entire classified job.
+                if (browser.readBinding() == binding && canRead(binding.context) && browser.readBinding() == binding) {
+                    browser.prepare(step)
+                } else CompletableFuture.completedFuture(null)
+            }
         }, refs::renew, approvalAuthority)
 }
 
@@ -128,11 +134,14 @@ class ReviewPageCheck(private val classifier: DriveClassifier) {
     private fun inspect(page: JSONObject, url: URI): ReviewPage? {
         require(page.opt("untrusted") == true && page.opt("sinceLast") == JSONObject.NULL)
         val list = page.getJSONArray("elements")
-        val elements = List(list.length()) { index ->
-            val element = list.getJSONObject(index)
-            val action = element.optJSONObject("form")?.opt("action") as? String
-            ReviewElement(element.getString("role"), element.getString("name"), element.optString("type"),
-                element.optString("autocomplete"), action?.let { runCatching { URI(it) }.getOrNull() })
+        val elements = buildList {
+            for (index in 0 until list.length()) {
+                val element = list.getJSONObject(index)
+                val action = element.optJSONObject("form")?.opt("action") as? String
+                addAll(ReviewElement(element.getString("role"), element.getString("name"), element.optString("type"),
+                    element.optString("autocomplete"), action?.let { runCatching { URI(it) }.getOrNull() })
+                    .evidence(element.optString("container")))
+            }
         }
         return classifier.review(url, elements)?.let { ReviewPage(url, it) }
     }

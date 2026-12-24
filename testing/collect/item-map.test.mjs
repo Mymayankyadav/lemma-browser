@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 import { fixtureBrowser } from '../../tests/browser-fixture.mjs';
 
@@ -109,6 +109,42 @@ test('plain items supply validated subtrees with inline and split collection fie
   }
 });
 
+test('B58 a card that answers a tap supplies the fields of its item and keeps a label of its own', { timeout: 15_000 }, async t => {
+  const tap = 'onclick="void 0" style="cursor:pointer"';
+  const cards = [
+    ['<p>Blue mug</p><p>₹320</p>'],
+    ['<p>Name: Blue mug</p><p>Price INR: ₹320</p>'],
+    ['<p>Price INR: ₹320</p><h3>Blue mug</h3>'],
+    ['<p>Price INR: ₹320</p>', 'aria-label="Blue mug"'],
+  ];
+  const item = ([body, label = ''], action) => `<li ${action} ${label}>${body}</li>`;
+  const html = `<!doctype html><title>Cards</title><ul>${cards.map(card => item(card, tap)).join('')}</ul>
+    <article ${tap}><p>Blue mug</p><p>₹320</p></article>
+    <div onclick="void 0"><ul>${item(cards[2], tap)}</ul></div>
+    <ul>${cards.map(card => item(card, '')).join('')}</ul>`;
+  const browser = await fixtureBrowser(t, { '/': html },
+    ['const browser = { dom: { openOrClosedShadowRoot() { return null; } } };', ...scripts]);
+  await browser.load('/');
+  const observed = await browser.evaluate(`(() => {
+    const page = lemmaPageMap.read({ scope: 'page' });
+    const items = page.elements.filter(entry => ['listitem', 'article'].includes(entry.container ?? entry.role));
+    return { page, maps: items.map(item => lemmaPageMap.read({ scope: 'element', element: item.ref,
+      snapshot: lemmaPageMap.read({ scope: 'page' }).id })) };
+  })()`, true);
+  assert.deepEqual(observed.maps.map(map => map.elements[0].role), [...Array(5).fill('clickable'), ...Array(5).fill('listitem')]);
+  assert.deepEqual(observed.maps.map(map => map.elements[0].labelled ?? false),
+    [false, false, false, true, ...Array(6).fill(false)]);
+  const mapped = entry => [entry.ref, entry.role, entry.name, entry.href ?? '', entry.container ?? '', String(entry.labelled ?? false)];
+  const rows = [['cards', observed.page.id], ...observed.page.elements.map(entry => ['selected', ...mapped(entry)])];
+  for (const map of observed.maps) {
+    rows.push(['item', map.url, map.id, map.element], ...map.elements.map(entry => ['entry', ...mapped(entry)]));
+  }
+  if (process.env.LEMMA_COLLECTION_SIGNALS) {
+    const encoded = rows.map(row => row.map(value => Buffer.from(value).toString('base64url')).join('\t')).join('\n');
+    await appendFile(process.env.LEMMA_COLLECTION_SIGNALS, encoded + '\n');
+  }
+});
+
 test('stable item refs survive a collection longer than the B12 snapshot cache', { timeout: 15_000 }, async t => {
   const items = Array.from({ length: 12 }, (_, index) => `<li><h2>Item ${index}</h2></li>`);
   const browser = await fixtureBrowser(t, { '/': '<!doctype html><ul>' + items.join('') + '</ul>' },
@@ -128,6 +164,8 @@ test('stable item refs survive a collection longer than the B12 snapshot cache',
   assert.deepEqual(names.names, items.map((_, index) => 'Item ' + index));
 });
 
+// B48 Part D spends the budget on in-view entries first, so a truncated full map
+// now keeps the visible item instead of dropping it (stronger than before).
 test('a viewport item remains available when the full map reaches its token budget', { timeout: 15_000 }, async t => {
   const padding = '<p>A long synthetic listing with public catalogue description and fixture metadata.</p>'.repeat(500);
   const html = '<!doctype html>' + padding + '<article id="current"><h2>Selected item</h2></article>';
@@ -140,8 +178,8 @@ test('a viewport item remains available when the full map reaches its token budg
     const viewport = lemmaPageMap.read({ scope: 'viewport' });
     const entry = viewport.elements.find(item => item.role === 'article');
     const result = lemmaPageMap.read({ scope: 'element', element: entry.ref, snapshot: viewport.id });
-    return { truncated: full.truncated, missingFromFull: !full.elements.some(item => item.ref === entry.ref),
+    return { truncated: full.truncated, inFull: full.elements.some(item => item.ref === entry.ref),
       name: result.elements.find(item => item.role === 'heading').name };
   })()`, true);
-  assert.deepEqual(observed, { truncated: true, missingFromFull: true, name: 'Selected item' });
+  assert.deepEqual(observed, { truncated: true, inFull: true, name: 'Selected item' });
 });

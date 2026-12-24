@@ -25,6 +25,20 @@
         </intent>
     </queries>
     <application>
+        <service
+            android:name="org.lemma.browser.shell.PrivateCompanionService"
+            android:exported="false" />
+        <service
+            android:name="org.lemma.browser.shell.PrivateCompanionVisibilityService"
+            android:exported="false"
+            android:process=":lemma_private" />
+        <service
+            android:name="org.lemma.browser.shell.window.PersonalWindowLinkService"
+            android:exported="false" />
+        <service
+            android:name="org.lemma.browser.shell.window.PrivateWindowLinkService"
+            android:exported="false"
+            android:process=":lemma_private" />
         <activity
             android:name="org.lemma.browser.shell.features.BrowserSystemActivity"
             android:exported="false"
@@ -43,6 +57,10 @@
             android:name="org.lemma.browser.shell.memory.MemorySignalJob"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver
+            android:name="org.lemma.browser.shell.PrivateTabsStopReceiver"
+            android:exported="false"
+            android:process=":lemma_private" />
         <activity
             android:name="org.lemma.browser.shell.PrivateTabsActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
@@ -52,6 +70,18 @@
             android:launchMode="singleTask"
             android:process=":lemma_private"
             android:taskAffinity="${applicationId}.lemma_private"
+            android:windowSoftInputMode="adjustResize" />
+        <!-- B60: the Private window of a host that opted into one browser. It joins the browser window's task: no
+             affinity or launch mode of its own. A host whose browser has its own affinity merges the same one in. -->
+        <activity
+            android:name="org.lemma.browser.shell.PrivateWindowActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
+            android:enableOnBackInvokedCallback="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:persistableMode="persistNever"
+            android:process=":lemma_private"
+            android:theme="@style/LemmaPrivateWindow"
             android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>

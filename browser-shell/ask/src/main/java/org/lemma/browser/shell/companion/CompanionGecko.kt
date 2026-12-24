@@ -31,6 +31,7 @@ internal class CompanionGecko(
     private val handler: Handler,
     private val access: CompanionAccess,
     private val io: Executor,
+    private val privateTextAllowed: (() -> Boolean)? = null,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
     private data class Pending(
         val tab: CompanionTab,
@@ -43,6 +44,12 @@ internal class CompanionGecko(
     private var nextRequest = 0
     private var closed = false
     private val pending = mutableMapOf<Int, Pending>()
+    /** Port identity changes even on a reload at the same address. */
+    fun document(): (() -> Boolean)? {
+        val owner = port ?: return null
+        return { !closed && port === owner && session.isOpen && !session.settings.usePrivateMode }
+    }
+
     val isReady: Boolean get() = !closed && port != null
     val drawingPage = CompanionDrawingPage(
         allowed = { tab -> isReady && access.captureRefusal(tab, session.settings.usePrivateMode) == null },
@@ -50,7 +57,7 @@ internal class CompanionGecko(
     )
 
     init {
-        require(!session.settings.usePrivateMode)
+        require(!session.settings.usePrivateMode || privateTextAllowed != null)
         extensionFor(session).accept({ installed ->
             if (installed != null && !session.isOpen) {
                 RetiredPageMapPorts.drain(session, installed)
@@ -65,7 +72,7 @@ internal class CompanionGecko(
         val sender = port.sender
         if (closed || !session.isOpen || sender.session !== session || sender.webExtension.id != EXTENSION_ID ||
             sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT || !sender.isTopLevel ||
-            webUri(sender.url.orEmpty()) == null || session.settings.usePrivateMode
+            webUri(sender.url.orEmpty()) == null || (session.settings.usePrivateMode && privateTextAllowed == null)
         ) {
             port.disconnect()
             return
@@ -85,6 +92,7 @@ internal class CompanionGecko(
 
     override fun onPortMessage(message: Any, port: WebExtension.Port) {
         if (this.port !== port || message !is String) return
+        if (session.settings.usePrivateMode && privateTextAllowed?.invoke() != true) return
         if (message.length > MAX_PORT_MESSAGE) {
             // B45: a reply too large to read used to be dropped and then timed out ("Could not prepare this attachment").
             // Fail its own request at once with the reason, so the owner is told this page is too large to share whole.
@@ -106,7 +114,7 @@ internal class CompanionGecko(
         val proofStage = packet.optString("captureFailure").takeIf {
             (active.operation == "begin" || active.operation == "end") && it in captureFailureStages
         }
-        val refusal = access.refusal(active.tab, session.settings.usePrivateMode)
+        val refusal = refusalFor(active.tab, active.operation)
         if (refusal != null) active.future.completeExceptionally(CaptureRefused(refusal))
         else if (!sameDocument(active.tab.address, packet.optString("address")) || data == null || data === JSONObject.NULL ||
             active.operation == "end" && data == false && proofStage != null) {
@@ -118,8 +126,26 @@ internal class CompanionGecko(
         else active.future.complete(data)
     }
 
+    private fun refusalFor(tab: CompanionTab, operation: String): CaptureRefusal? {
+        if (!session.settings.usePrivateMode) return access.refusal(tab)
+        if (privateTextAllowed?.invoke() != true || operation !in setOf("page", "selection")) {
+            return CaptureRefusal.PRIVATE
+        }
+        return access.refusal(tab)
+    }
+
+    /** Only the redacted text projection is available to the transient private relay. */
+    fun preparePrivateText(tab: CompanionTab, request: CaptureRequest): CompletableFuture<CaptureDraft> {
+        if (!session.settings.usePrivateMode || privateTextAllowed?.invoke() != true) return unavailable(CaptureRefusal.PRIVATE)
+        if (request !is CaptureRequest.Selection && (request !is CaptureRequest.Page || !request.visibleOnly || request.screenshot)) {
+            return unavailable(CaptureRefusal.PRIVATE)
+        }
+        access.refusal(tab)?.let { return unavailable(it) }
+        return prepareAllowed(tab, request, null, GeckoView::capturePixels)
+    }
+
     private fun ask(tab: CompanionTab, operation: String, options: JSONObject = JSONObject()): CompletableFuture<Any> {
-        access.refusal(tab, session.settings.usePrivateMode)?.let {
+        refusalFor(tab, operation)?.let {
             return unavailable(it)
         }
         val active = port ?: return unavailable(stage = STAGE_NOT_READY)
@@ -144,6 +170,12 @@ internal class CompanionGecko(
 
     private fun objectReply(tab: CompanionTab, operation: String, options: JSONObject = JSONObject()) =
         ask(tab, operation, options).thenApply { it as? JSONObject ?: throw CaptureRefused(CaptureRefusal.UNAVAILABLE) }
+
+    fun guide(tab: CompanionTab, operation: String, options: JSONObject): CompletableFuture<JSONObject> {
+        if (operation !in setOf("guide-map", "guide-locate", "guide-edit", "guide-stop", "guide-proof") ||
+            session.settings.usePrivateMode || access.captureRefusal(tab) != null) return unavailable()
+        return objectReply(tab, operation, options)
+    }
 
     fun label(tab: CompanionTab): CompletableFuture<PageLabel> =
         objectReply(tab, "label").thenApply(::labels)
@@ -277,8 +309,57 @@ internal class CompanionGecko(
     private fun pixels(tab: CompanionTab, view: GeckoView?, options: JSONObject,
         capturePixels: (GeckoView) -> GeckoResult<Bitmap>,
         drawingMasks: ((List<CompanionMask>) -> Unit)? = null) =
+        verifiedPixels(tab, view, options, capturePixels) { verifiedFrame, width, height, crop, allMasks, _ ->
+            val jpeg = CompanionPixels.page(verifiedFrame, width, height, crop, allMasks)
+                ?: throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
+            // Drawing always freezes the whole viewport. Keep origin-free, bounded image coordinates
+            // for overpainting ink; these come from the same plan that verified this frame.
+            drawingMasks?.invoke(allMasks.map { mask ->
+                val r = mask.rect
+                CompanionMask(CompanionRect(
+                    floor(r.left * jpeg.width / width).coerceIn(0f, jpeg.width.toFloat()),
+                    floor(r.top * jpeg.height / height).coerceIn(0f, jpeg.height.toFloat()),
+                    ceil(r.right * jpeg.width / width).coerceIn(0f, jpeg.width.toFloat()),
+                    ceil(r.bottom * jpeg.height / height).coerceIn(0f, jpeg.height.toFloat()),
+                ), mask.reason)
+            })
+            jpeg
+        }
+
+    /** This port never exports a raw bitmap. The owner receives only a proved copy
+     * with every opaque region and all four witnesses painted over again. */
+    internal fun picture(tab: CompanionTab, view: GeckoView, numbers: Boolean): CompletableFuture<PictureFrame> {
+        access.captureRefusal(tab, session.settings.usePrivateMode)?.let { return unavailable(it) }
+        return verifiedPixels(tab, view, JSONObject().put("coverNumbers", numbers), GeckoView::capturePixels) {
+                source, width, height, _, masks, plan ->
+            val places = plan.optJSONArray("places")
+            val data = plan.getJSONObject("view")
+            val top = data.getDouble("pageTop")
+            val points = List(places?.length() ?: 0) { checkNotNull(places).getDouble(it) }
+            val image = checkNotNull(source.copy(Bitmap.Config.ARGB_8888, true))
+            val canvas = android.graphics.Canvas(image)
+            val block = android.graphics.Paint().apply { color = Color.BLACK }
+            val sx = source.width / width
+            val sy = source.height / height
+            for (mask in masks) {
+                val r = mask.rect
+                canvas.drawRect(floor(r.left * sx) - 1, floor(r.top * sy) - 1,
+                    ceil(r.right * sx) + 1, ceil(r.bottom * sy) + 1, block)
+            }
+            PictureFrame(image, top, data.getDouble("height"), points)
+        }
+    }
+
+    private fun <T> verifiedPixels(tab: CompanionTab, view: GeckoView?, options: JSONObject,
+        capturePixels: (GeckoView) -> GeckoResult<Bitmap>,
+        encode: (Bitmap, Float, Float, CompanionRect?, List<CompanionMask>, JSONObject) -> T): CompletableFuture<T> =
         objectReply(tab, "begin", options).thenCompose { plan ->
             val boundPort = port
+            // An older port may understand credentials but not the owner's extra text masks.
+            // Refuse before readback if it cannot confirm that scan.
+            if (options.opt("coverNumbers") == true && plan.optJSONArray("places") == null) {
+                throw CaptureRefused(CaptureRefusal.UNAVAILABLE, "plan")
+            }
             val viewports = plan.getJSONObject("view")
             val width = viewports.getDouble("width").toFloat()
             val height = viewports.getDouble("height").toFloat()
@@ -323,20 +404,7 @@ internal class CompanionGecko(
                             throw CaptureRefused(CaptureRefusal.UNAVAILABLE, "mask-coverage")
                         }
                         val allMasks = covers + masks + witnesses.map { CompanionMask(it.rect) }
-                        val jpeg = CompanionPixels.page(verifiedFrame, width, height, crop, allMasks)
-                            ?: throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
-                        // Drawing always freezes the whole viewport. Keep origin-free, bounded image coordinates
-                        // for overpainting ink; these come from the same plan that verified this frame.
-                        drawingMasks?.invoke(allMasks.map { mask ->
-                            val r = mask.rect
-                            CompanionMask(CompanionRect(
-                                floor(r.left * jpeg.width / width).coerceIn(0f, jpeg.width.toFloat()),
-                                floor(r.top * jpeg.height / height).coerceIn(0f, jpeg.height.toFloat()),
-                                ceil(r.right * jpeg.width / width).coerceIn(0f, jpeg.width.toFloat()),
-                                ceil(r.bottom * jpeg.height / height).coerceIn(0f, jpeg.height.toFloat()),
-                            ), mask.reason)
-                        })
-                        jpeg
+                        encode(verifiedFrame, width, height, crop, allMasks, plan)
                     } finally {
                         verifiedFrame.recycle()
                     }
@@ -376,10 +444,20 @@ internal class CompanionGecko(
         return future
     }
 
+    /** Discard all private requests immediately, retaining only the local document's empty port.
+     * Gecko's bounded reconnect loop must not be exhausted by a long lock/background interval. */
+    fun suspendPrivateText() {
+        if (session.settings.usePrivateMode) discardPending()
+    }
+
     private fun retire(closePeer: Boolean = false) {
         val previous = port
         port = null
         if (closePeer && previous != null) runCatching { previous.postMessage(JSONObject().put("type", "close-port")) }
+        discardPending()
+    }
+
+    private fun discardPending() {
         drawingPage.retireDocument()
         val retired = pending.values.toList()
         pending.clear()
@@ -424,7 +502,13 @@ internal class CompanionGecko(
             val accessor = GeckoSession::class.java.getDeclaredMethod("getRuntime").apply { isAccessible = true }
             val runtime = accessor.invoke(session) as GeckoRuntime
             extensions.getOrPut(runtime) {
-                runtime.webExtensionController.ensureBuiltIn("resource://android/assets/lemma-page-map/", EXTENSION_ID)
+                val controller = runtime.webExtensionController
+                val installed = controller.ensureBuiltIn("resource://android/assets/lemma-page-map/", EXTENSION_ID)
+                if (!session.settings.usePrivateMode) installed else installed.then { extension ->
+                    if (extension == null) GeckoResult.fromException(IllegalStateException("Page map unavailable"))
+                    else if (extension.metaData.allowedInPrivateBrowsing) GeckoResult.fromValue(extension)
+                    else controller.setAllowedInPrivateBrowsing(extension, true)
+                }
             }
         } catch (failure: Exception) {
             GeckoResult.fromException(failure)

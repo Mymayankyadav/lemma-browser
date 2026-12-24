@@ -18,6 +18,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowInsetsAnimation
 import android.view.inputmethod.EditorInfo
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.EditText
@@ -54,6 +55,8 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebRequestError
 import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -283,11 +286,40 @@ object B28ToolbarFixtures {
         await(instrumentation, "The second Forward from native home did not reopen the book") {
             shell(activity).selectedPersonalTab()?.address == book
         }
-        instrumentation.onMain { openNewTab(activity) }
-        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        await(instrumentation, "Back did not close the new tab's omnibox and keyboard") {
-            !activity.findViewById<View>(R.id.omnibox_overlay).isShown &&
-                activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) != true
+        // Insets can report the target visibility before the IME transition ends.
+        // Observe both edges within the original keyboard deadline, even with animations disabled.
+        val imeAnimations = mutableSetOf<WindowInsetsAnimation>()
+        val observer = object : WindowInsetsAnimation.Callback(
+            WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE,
+        ) {
+            override fun onPrepare(animation: WindowInsetsAnimation) {
+                if (animation.typeMask and WindowInsets.Type.ime() != 0) imeAnimations.add(animation)
+            }
+            override fun onProgress(insets: WindowInsets, running: MutableList<WindowInsetsAnimation>) = insets
+            override fun onEnd(animation: WindowInsetsAnimation) { imeAnimations.remove(animation) }
+        }
+        fun newTabReady() = !activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus() &&
+            browser.isAttachedToWindow && browser.isShown &&
+            activity.findViewById<View>(R.id.new_tab_search)?.isShown == true && imeAnimations.isEmpty()
+        val keyboardDeadline = SystemClock.elapsedRealtime() + 15_000
+        try {
+            instrumentation.onMain {
+                root.setWindowInsetsAnimationCallback(observer)
+                openNewTab(activity)
+            }
+            awaitUntil(instrumentation, "The new tab did not focus the omnibox and show the keyboard", keyboardDeadline) {
+                newTabReady() && activity.findViewById<View>(R.id.omnibox_overlay).isShown &&
+                    activity.findViewById<EditText>(R.id.browser_address).hasFocus() &&
+                    activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
+            }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            awaitUntil(instrumentation, "Back did not close the new tab's omnibox and keyboard", keyboardDeadline) {
+                newTabReady() && !activity.findViewById<View>(R.id.omnibox_overlay).isShown &&
+                    activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == false &&
+                    !keyboardTakesBack(activity)
+            }
+        } finally {
+            instrumentation.onMain { root.setWindowInsetsAnimationCallback(null) }
         }
         instrumentation.onMain {
             assertTrue(activity.findViewById<View>(R.id.new_tab_search).isShown)
@@ -466,7 +498,7 @@ object B28ToolbarFixtures {
     private fun assertDeniedAddressNotRestored(activity: MainActivity, blocked: String) {
         val database = Room.databaseBuilder(activity, TabDatabase::class.java,
             File(activity.noBackupFilesDir, TabDatabase.FILE_NAME).absolutePath)
-            .addMigrations(TabDatabase.MIGRATION_1_2).build()
+            .addMigrations(TabDatabase.MIGRATION_1_2, TabDatabase.MIGRATION_2_3, TabDatabase.MIGRATION_3_4).build()
         try {
             val snapshot = database.snapshot()
             val selected = checkNotNull(snapshot.status()).selected
@@ -725,6 +757,13 @@ object B28ToolbarFixtures {
         instrumentation.waitForIdleSync()
     }
 
+    /** The keyboard keeps Back until its own process has closed it, a moment after this window reports it gone. */
+    private fun keyboardTakesBack(activity: Activity): Boolean {
+        val state = StringWriter().also { activity.dump("", null, PrintWriter(it), null) }.toString()
+        val receiver = state.lineSequence().firstOrNull { "Top Callback: " in it }
+        return "ImeOnBackInvokedCallback" in checkNotNull(receiver) { "Android did not say who gets Back" }
+    }
+
     private fun <T> Instrumentation.onMain(block: () -> T): T {
         val result = AtomicReference<Result<T>>()
         runOnMainSync { result.set(runCatching(block)) }
@@ -732,7 +771,10 @@ object B28ToolbarFixtures {
     }
 
     private fun await(instrumentation: Instrumentation, message: String, timeout: Long = 15_000, condition: () -> Boolean) {
-        val deadline = SystemClock.elapsedRealtime() + timeout
+        awaitUntil(instrumentation, message, SystemClock.elapsedRealtime() + timeout, condition)
+    }
+
+    private fun awaitUntil(instrumentation: Instrumentation, message: String, deadline: Long, condition: () -> Boolean) {
         while (SystemClock.elapsedRealtime() < deadline) {
             if (instrumentation.onMain(condition)) return
             SystemClock.sleep(50)

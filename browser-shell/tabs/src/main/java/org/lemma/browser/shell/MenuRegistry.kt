@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell
 
+import org.lemma.browser.shell.profiles.TabProfileKind
+import org.lemma.browser.core.R as Signs
+
 /** Kotlin `by` does not forward Java interface default methods. Preserve every engine callback. */
 internal fun <T : Any> menuDelegate(type: Class<T>, original: T, overrides: T): T {
     val implementations = overrides.javaClass.declaredMethods.filterNot { it.isSynthetic }
@@ -288,6 +291,9 @@ class MenuHost {
     var saveToLemma: ((MenuContext) -> Unit)? = null
     var openInMiniBrowser: ((MenuMiniBrowserRequest) -> Unit)? = null
     var askAbout: ((MenuAskRequest) -> Unit)? = null
+    internal var privateLine: () -> Boolean = { false }
+    internal var privateCompanionAsk: ((MenuAskRequest) -> Unit)? = null
+    internal var privateCompanionCanAsk: (MenuContext) -> Boolean = { false }
     var saveOptions: ((MenuContext) -> Unit)? = null
     var findImageSource: ((MenuContext) -> Unit)? = null
     var researchThis: ((MenuContext) -> Unit)? = null
@@ -310,10 +316,24 @@ data class MenuAction(
     val label: String,
     val visible: (MenuContext) -> Boolean = { true },
     val handler: (MenuContext) -> Unit,
-)
+) {
+    var destination: TabProfileKind? = null
+        internal set
+}
 
 /** Stable IDs for the slots reserved by the browser menu. */
 object MenuIds {
+    const val OpenHere = "line.open-here"
+    const val MediaFullscreen = "line.media-fullscreen"
+    const val FillForm = "line.fillform"
+    const val PutAside = "line.putaside"
+    const val Follow = "line.follow"
+    const val ResearchPage = "line.researchpage"
+    const val Picture = "line.picture"
+    const val HidePart = "line.hidepart"
+    const val OpenFile = "line.openfile"
+    const val TimeOnSites = "line.timeonsites"
+
     const val Forward = "page.forward"
     const val Bookmark = "page.bookmark"
     const val DownloadPage = "page.download"
@@ -355,6 +375,7 @@ object MenuIds {
     const val OpenLinkNewTab = "link.new-tab"
     const val OpenLinkInGroup = "link.new-tab-in-group"
     const val OpenLinkPrivateTab = "link.private-tab"
+    const val OpenLinkPersonalTab = "link.personal-tab"
     const val OpenLinkInMiniBrowser = "link.mini"
     const val PreviewLink = "link.preview"
     const val CopyLink = "link.copy"
@@ -425,8 +446,22 @@ class MenuRegistry(val host: MenuHost = MenuHost()) {
      */
     fun actions(context: MenuContext): List<MenuAction> = slots(context.target).mapNotNull { slot ->
         if (resolve(slot, context) == null) return@mapNotNull null
-        val group = if (context.isPrivate && slot.id == MenuIds.BackToWorkspace) MenuGroup.WORKSPACE else slot.group
-        MenuAction(slot.id, group, slot.label, { isAvailable(slot.id, it) }) { perform(slot.id, it) }
+        val group = when {
+            context.isPrivate && slot.id == MenuIds.BackToWorkspace -> MenuGroup.WORKSPACE
+            context.isPrivate && slot.id == MenuIds.AskAboutPage -> MenuGroup.THIS_PAGE
+            else -> slot.group
+        }
+        val profileRows = handlers.containsKey(MenuIds.OpenLinkPersonalTab)
+        val label = if (profileRows && slot.id == MenuIds.NewPrivateTab) "New Personal tab" else slot.label
+        MenuAction(slot.id, group, label, { isAvailable(slot.id, it) }) { perform(slot.id, it) }.also {
+            if (profileRows) it.destination = when (slot.id) {
+                MenuIds.NewTab, MenuIds.OpenLinkPrivateTab -> TabProfileKind.PRIVATE
+                MenuIds.NewPrivateTab, MenuIds.OpenLinkPersonalTab -> TabProfileKind.PERSONAL
+                MenuIds.OpenLinkNewTab, MenuIds.OpenLinkInGroup, MenuIds.OpenImageNewTab ->
+                    if (context.isPrivate) TabProfileKind.PRIVATE else TabProfileKind.PERSONAL
+                else -> null
+            }
+        }
     }.distinctBy { it.label.trim().lowercase() }
 
     /** R19/v9-b08: apply the frame's selection order only for the v12 selection surface.
@@ -460,7 +495,17 @@ class MenuRegistry(val host: MenuHost = MenuHost()) {
     }
 
     private fun resolve(slot: MenuSlot, context: MenuContext): (() -> Unit)? {
+        if (context.isPrivate && context.target == MenuTarget.LINK) {
+            if (host.privateLine() && slot.id in setOf(MenuIds.DownloadLink, MenuIds.OpenLinkPersonalTab,
+                    MenuIds.Bookmark, MenuIds.AddToReadingList, MenuIds.SaveToLemma)) return null
+            if (slot.id == MenuIds.AskAboutLink && !host.privateLine()) return null
+        }
+        if (context.isPrivate && slot.id in setOf(MenuIds.AskAboutPage, MenuIds.SelectionAsk, MenuIds.AskAboutLink)) {
+            if (!slot.visible(context) || !host.privateCompanionCanAsk(context)) return null
+            return host.privateCompanionAsk?.bind(MenuAskRequest(context, MenuAskIntent.ASK))
+        }
         if ((context.isPrivate && !slot.privateAllowed) || !slot.visible(context)) return null
+        if (context.isPrivate && slot.id == MenuIds.OpenLinkPrivateTab && handlers.containsKey(MenuIds.OpenLinkPersonalTab)) return null
         slot.hook?.let { return host.resolve(it, context) }
         val binding = handlers[slot.id]?.takeIf { it.visible(context) } ?: return null
         return { binding.handler(context) }
@@ -577,6 +622,8 @@ private val menuSlots = mapOf(
             row(MenuIds.PageListen, "Listen to this page")
             row(MenuIds.ReaderView, "Reader view")
             row(MenuIds.Zoom, "Zoom")
+            row(MenuIds.Picture, "A picture of the page", privateAllowed = false)
+            row(MenuIds.HidePart, "Hide a part of it")
             row(MenuIds.DesktopSite, "Desktop site")
             row(MenuIds.Print, "Print or save as PDF")
             row(MenuIds.AddToHomeScreen, "Add to Home screen", privateAllowed = false)
@@ -603,6 +650,7 @@ private val menuSlots = mapOf(
         row(MenuIds.OpenLinkNewTab, "Open in new tab") { it.linkUrl.isMenuWebAddress() }
         row(MenuIds.OpenLinkInGroup, "Open in new tab in group") { it.linkUrl.isMenuWebAddress() }
         row(MenuIds.OpenLinkPrivateTab, "Open in private tab") { it.linkUrl.isMenuWebAddress() }
+        row(MenuIds.OpenLinkPersonalTab, "Open in Personal tab") { it.isPrivate && it.linkUrl.isMenuWebAddress() }
         row(MenuIds.OpenLinkInMiniBrowser, "Open in mini browser", privateAllowed = false, hook = MenuHook.OPEN_MINI) {
             it.linkUrl.isMenuWebAddress()
         }
@@ -671,7 +719,13 @@ internal object V12BrowserOverflow {
         MenuIds.PagePictureInPicture, MenuIds.Zoom, MenuIds.Print, MenuIds.AddToHomeScreen,
         MenuIds.OpenInApp, MenuIds.PinnedAnswers, MenuIds.BrowsingMemories, MenuIds.DriveTasks, MenuIds.QuickDelete)
 
-    fun actions(offered: List<MenuAction>): List<MenuAction> = ordered(icons + rows, offered)
+    fun actions(offered: List<MenuAction>): List<MenuAction> {
+        val shared = ordered(icons + rows, offered)
+        // Only the live Private capability projects Ask into THIS_PAGE. Personal's
+        // ordinary Ask stays in WITH_CLAUDE, outside the v12 overflow.
+        val privateAsk = offered.singleOrNull { it.id == MenuIds.AskAboutPage && it.group == MenuGroup.THIS_PAGE }
+        return if (privateAsk == null) shared else shared + privateAsk
+    }
 
     fun moreActions(offered: List<MenuAction>): List<MenuAction> = ordered(moreTools, offered)
 
@@ -686,4 +740,58 @@ internal object V12BrowserOverflow {
         val byId = offered.filterNot { it.group == MenuGroup.WITH_CLAUDE }.associateBy(MenuAction::id)
         return ids.mapNotNull(byId::get)
     }
+}
+
+/** The page menu is a projection of existing capabilities. Only More has no provider of its own. */
+internal object LineMenu {
+    enum class Section { BUTTON, NEW, ROW, MORE }
+    data class Item(val id: String, val section: Section, val label: Int, val icon: Int)
+
+    private val items = listOf(
+        Item(MenuIds.Forward, Section.BUTTON, R.string.line_menu_forward, Signs.drawable.line_icon_next),
+        Item(MenuIds.Reload, Section.BUTTON, R.string.line_menu_reload, Signs.drawable.line_icon_reload),
+        Item(MenuIds.Bookmark, Section.BUTTON, R.string.line_menu_bookmark, Signs.drawable.line_icon_star),
+        Item(MenuIds.DownloadPage, Section.BUTTON, R.string.line_menu_download_page, Signs.drawable.line_icon_down2),
+        Item(MenuIds.NewTab, Section.NEW, R.string.line_menu_new_tab, Signs.drawable.line_icon_plus),
+        Item(MenuIds.NewPrivateTab, Section.NEW, R.string.line_menu_new_private_tab, Signs.drawable.line_icon_eyeoff),
+        Item(MenuIds.FindInPage, Section.ROW, R.string.line_menu_find_in_page, Signs.drawable.line_icon_search),
+        Item(MenuIds.ReaderView, Section.ROW, R.string.line_menu_reader_view, Signs.drawable.line_icon_book),
+        Item(MenuIds.DrawToAsk, Section.ROW, R.string.line_menu_draw_to_ask, Signs.drawable.line_icon_pencil),
+        Item(MenuIds.FillForm, Section.ROW, R.string.line_menu_fill_form, Signs.drawable.line_icon_point),
+        Item(MenuIds.PutAside, Section.ROW, R.string.line_menu_put_aside, Signs.drawable.line_icon_aside),
+        Item(MenuIds.SharePage, Section.ROW, R.string.line_menu_share_page, Signs.drawable.line_icon_share),
+        Item(MenuIds.History, Section.ROW, R.string.line_menu_history, Signs.drawable.line_icon_clock),
+        Item(MenuIds.SiteInformation, Section.ROW, R.string.line_menu_site_information, Signs.drawable.line_icon_lock),
+        Item(MenuIds.MoreTools, Section.ROW, R.string.line_menu_more_tools, Signs.drawable.line_icon_more),
+        Item(MenuIds.OpenPageInMiniBrowser, Section.MORE, R.string.line_menu_open_page_in_mini_browser, Signs.drawable.line_icon_mini),
+        Item(MenuIds.PageListen, Section.MORE, R.string.line_menu_page_listen, Signs.drawable.line_icon_ear),
+        Item(MenuIds.PageTranslate, Section.MORE, R.string.line_menu_page_translate, Signs.drawable.line_icon_translate),
+        Item(MenuIds.Zoom, Section.MORE, R.string.line_menu_zoom, Signs.drawable.line_icon_type),
+        Item(MenuIds.Follow, Section.MORE, R.string.line_menu_follow, Signs.drawable.line_icon_bell),
+        Item(MenuIds.ResearchPage, Section.MORE, R.string.line_menu_research_page, Signs.drawable.line_icon_spark),
+        Item(MenuIds.Picture, Section.MORE, R.string.line_menu_picture, Signs.drawable.line_icon_crop),
+        Item(MenuIds.HidePart, Section.MORE, R.string.line_menu_hide_part, Signs.drawable.line_icon_eyeoff),
+        Item(MenuIds.Print, Section.MORE, R.string.line_menu_print, Signs.drawable.line_icon_print),
+        Item(MenuIds.AddToHomeScreen, Section.MORE, R.string.line_menu_add_to_home_screen, Signs.drawable.line_icon_homeplus),
+        Item(MenuIds.PinnedAnswers, Section.MORE, R.string.line_menu_pinned_answers, Signs.drawable.line_icon_pin),
+        Item(MenuIds.OpenFile, Section.MORE, R.string.line_menu_open_file, Signs.drawable.line_icon_file),
+        Item(MenuIds.TimeOnSites, Section.MORE, R.string.line_menu_time_on_sites, Signs.drawable.line_icon_chart),
+        Item(MenuIds.BrowsingMemories, Section.MORE, R.string.line_menu_browsing_memories, Signs.drawable.line_icon_eye),
+        Item(MenuIds.Settings, Section.MORE, R.string.line_menu_settings, Signs.drawable.line_icon_tune),
+        Item(MenuIds.QuickDelete, Section.MORE, R.string.line_menu_quick_delete, Signs.drawable.line_icon_trash),
+    )
+
+    fun rows(offered: Set<String>): List<Item> {
+        val more = items.any { it.section == Section.MORE && it.id in offered }
+        return items.filter { if (it.id == MenuIds.MoreTools) more else it.id in offered }
+    }
+}
+
+/** No source address, title, page text, cookies, or selection are parameters of this operation. */
+internal fun privateLinkWords(label: String?, address: String?): String? {
+    val target = address?.takeIf { it.isMenuWebAddress() } ?: return null
+    val uri = runCatching { java.net.URI(target) }.getOrNull() ?: return null
+    if (uri.host == null || uri.rawUserInfo != null) return null
+    val words = listOfNotNull(label?.takeIf { it.isNotBlank() && it != target }, target).joinToString("\n")
+    return words.takeIf { it.codePointCount(0, it.length) <= 2_000 }
 }

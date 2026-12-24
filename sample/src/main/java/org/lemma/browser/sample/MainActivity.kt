@@ -4,6 +4,7 @@
 package org.lemma.browser.sample
 
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
@@ -29,6 +30,7 @@ import org.lemma.browser.shell.MenuAction
 import org.lemma.browser.shell.MenuGroup
 import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.PrivateTabsActivity
+import org.lemma.browser.shell.profiles.PersonalHandoff
 import org.lemma.browser.shell.TabGroup
 import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.companion.CompanionDefault
@@ -37,6 +39,7 @@ import org.lemma.browser.shell.companion.CompanionHost
 import org.lemma.browser.shell.companion.CompanionProtectedSurfaces
 import org.lemma.browser.shell.media.MediaSaveAttachment
 import org.lemma.browser.shell.media.MediaSaveHooks
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.provenance.BrowserProvenance
 import org.lemma.browser.shell.provenance.ProvenanceActions
 import org.lemma.browser.shell.provenance.ProvenanceSelection
@@ -79,6 +82,7 @@ class MainActivity : ComponentActivity() {
             setContentView(FrameLayout(this))
             return
         }
+        PersonalHandoff.registerHost(this, ComponentName(this, PersonalHandoffActivity::class.java))
         val privateEntry: () -> Unit = { PrivateTabsActivity.openSwitcher(this, CATALOGUE) }
         val fixtureAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && debuggable
         val b6Fixture = if (fixtureAvailable) listOf(Button(this).apply {
@@ -139,11 +143,14 @@ class MainActivity : ComponentActivity() {
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (researchFixture?.isShown == true || (!companion.back() && !tray.onBackPressed())) {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
-                    isEnabled = true
+                if (researchFixture?.isShown != true && (companion.back() || tray.onBackPressed())) return
+                if (BrowserChromePreferences(this@MainActivity).oneWindow) {
+                    tray.leaveBrowser()
+                    return
                 }
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+                isEnabled = true
             }
         })
         if (savedInstanceState == null) openExternalLink(intent)
@@ -178,7 +185,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         researchFixture?.setForeground(true)
-        if (::companion.isInitialized) companion.setOwnerVisible(true)
+        if (::companion.isInitialized) {
+            companion.setOwnerVisible(true)
+            PendingPersonalOpen.take()?.let { request ->
+                if (!request.openIn(tray)) Toast.makeText(this, R.string.browser_link_unavailable, Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun selectedPersonalTab(): ManualTabView.SelectedTab? =
@@ -213,6 +225,11 @@ class MainActivity : ComponentActivity() {
         if (::companion.isInitialized) companion.setOwnerVisible(false)
         provenance?.stop()
         super.onPause()
+    }
+
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        if (::companion.isInitialized) tray.onTopResumedActivityChanged(isTopResumedActivity)
     }
 
     override fun onUserLeaveHint() {

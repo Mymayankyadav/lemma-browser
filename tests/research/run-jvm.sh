@@ -67,7 +67,7 @@ B38_RESOURCES
     -no-stdlib -no-reflect -jvm-target 17 -classpath "$test_classpath" -d "$work_dir/classes" \
     rules/src/main/kotlin/org/lemma/browser/rules/*.kt \
     agent/{DriveStep,DriveRulePolicy,OwnedWriteFence,RequestApprovalLease,StepRunner}.kt \
-    agent/approval/*.kt agent/classify/DriveClassifier.kt \
+    agent/tabs/*.kt agent/approval/*.kt agent/classify/DriveClassifier.kt agent/classify/ProviderOrigins.kt \
     agent/media/MediaSource.kt \
     secure-fill/src/main/kotlin/{SecureFill,SecureFillRun}.kt \
     lookups/src/main/kotlin/org/lemma/browser/lookups/PublicResearchPolicy.kt \
@@ -78,7 +78,7 @@ B38_RESOURCES
     lookups/src/recipes/kotlin/org/lemma/browser/lookups/{SiteRecipe,RecipeSession}.kt \
     guard-extension/guard/src/policy/kotlin/org/lemma/browser/guard/DrivePolicy.kt \
     browser-shell/research/gecko/src/debug/kotlin/org/lemma/browser/guard/ResearchCookiePage.kt \
-    "$research"/{ResearchContractAdapter,ResearchEntryPoints,ResearchModels,ResearchRunController,ResearchSafety,ResearchSetupDraft,ResearchReportNavigation}.kt \
+    "$research"/{ResearchContractAdapter,ResearchEntryPoints,ResearchModels,ResearchRunController,ResearchSafety,ResearchSetupDraft,ResearchReportNavigation,LineResearchRun}.kt \
     "$work_dir/R.kt" "${test_sources[@]}" "${recipe_tests[@]}" "${probe_tests[@]}"
 
 "$b38_java" -Djava.awt.headless=true \

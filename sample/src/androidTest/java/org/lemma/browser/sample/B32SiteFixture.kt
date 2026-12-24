@@ -62,6 +62,24 @@ internal class B32SiteFixture : AutoCloseable {
         val html = when (path) {
             "/b32/camera", "/b32/microphone" -> { captureLoads++; capturePage(path.substringAfterLast('/')) }
             "/b32/autoplay" -> { autoplayLoads++; autoplayPage(stage) }
+            "/b32/messages" -> """<!doctype html><title>B32 messages</title>
+                <button id="open">Open messages</button><script>
+                document.querySelector('button').onclick = () => {
+                  alert('First message'); alert('Second message'); alert('Third message');
+                  document.title = 'B32 three messages finished';
+                };
+                </script>"""
+            "/b32/notices" -> """<!doctype html><title>B32 notices</title>
+                <button id="send">Send fixture notice</button><script>
+                document.querySelector('button').onclick = async () => {
+                  try {
+                    const permission = await Notification.requestPermission();
+                    if (permission !== 'granted') { document.title = 'B32 ' + permission; return; }
+                    window.notice = new Notification('Fixture notice', {tag:'b32-only', body:'For this tab'});
+                    window.notice.onclick = () => { document.title = 'B32 notice clicked'; };
+                  } catch (error) { document.title = 'B32 ' + error.name; }
+                };
+                </script>"""
             "/b32/sound" -> SOUND_PAGE
             "/b32/clipboard" -> clipboardPage(stage)
             "/b32/clipboard-frame" -> """<!doctype html><title>B32 clipboard frame fixture</title>
@@ -78,7 +96,7 @@ internal class B32SiteFixture : AutoCloseable {
             "/b32/storage/seed", "/b32/storage/read" -> storagePage(path.endsWith("seed"), stage)
             else -> "<!doctype html><title>Fixture route unavailable</title>"
         }
-        val status = if (path in setOf("/b32/camera", "/b32/microphone", "/b32/autoplay", "/b32/tone.wav", "/b32/clipboard", "/b32/seed", "/b32/read",
+        val status = if (path in setOf("/b32/messages", "/b32/notices", "/b32/camera", "/b32/microphone", "/b32/autoplay", "/b32/tone.wav", "/b32/clipboard", "/b32/seed", "/b32/read",
                 "/b32/storage/seed", "/b32/storage/read", "/b32/clipboard-frame", "/b32/captions", "/b32/captions.vtt",
                 "/b32/languages", "/b32/script", "/b32/sound", "/b32/fixture.pdf")) "200 OK" else "404 Not Found"
         val body = when (path) { "/b32/fixture.pdf" -> PDF_DOCUMENT; "/b32/tone.wav" -> SILENT_WAV; else -> html.toByteArray(Charsets.UTF_8) }

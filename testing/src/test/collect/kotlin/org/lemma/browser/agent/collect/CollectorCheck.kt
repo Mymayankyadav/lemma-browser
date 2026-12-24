@@ -22,23 +22,13 @@ object CollectorCheck {
 
     @JvmStatic
     fun main(args: Array<String>) {
-        val lines = File(args.single()).readLines().map { row ->
+        val fixture = File(args.single()).readLines().map { row ->
             row.split('\t').map { Base64.getUrlDecoder().decode(it).toString(Charsets.UTF_8) }
         }
+        val lines = fixture.takeWhile { it.first() != "cards" }
         val root = lines.first()[1]
         val selectedEntries = mutableListOf<ItemElement>()
-        val captured = lines.drop(1).fold(mutableListOf<ItemSnapshot>()) { snapshots, line ->
-            when (line.first()) {
-                "selected" -> selectedEntries.add(fixtureEntry(line))
-                "item" -> snapshots.add(ItemSnapshot(URI(line[1]), line[2], line[3], mutableListOf()))
-                "entry" -> {
-                    val last = snapshots.last()
-                    snapshots[snapshots.lastIndex] = last.copy(entries = last.entries + fixtureEntry(line))
-                }
-                else -> error("Invalid fixture line")
-            }
-            snapshots
-        }
+        val captured = snapshots(lines, selectedEntries)
         check(captured.size == 11) { "Expected two typed items, two plain-name items and seven labelled items" }
         val items = captured.take(2)
         val refs = items.map { ElementRef(root, it.element) }
@@ -170,11 +160,42 @@ object CollectorCheck {
         revisionRegressions(command, items)
         selectionRegressions(command, items)
         partiallyVisibleSelection(command, items.first())
+        tappableCards(fixture.drop(lines.size))
         println("Collection fixture, inline and split labels, six column types, 500-row cap and atomic draft handoff passed")
     }
 
-    private fun fixtureEntry(line: List<String>) =
-        ItemElement(line[1], line[2], line[3], line[4].takeIf(String::isNotEmpty))
+    private fun snapshots(lines: List<List<String>>, selectedEntries: MutableList<ItemElement>) =
+        lines.drop(1).fold(mutableListOf<ItemSnapshot>()) { snapshots, line ->
+            when (line.first()) {
+                "selected" -> selectedEntries.add(fixtureEntry(line))
+                "item" -> snapshots.add(ItemSnapshot(URI(line[1]), line[2], line[3], mutableListOf()))
+                "entry" -> {
+                    val last = snapshots.last()
+                    snapshots[snapshots.lastIndex] = last.copy(entries = last.entries + fixtureEntry(line))
+                }
+                else -> error("Invalid fixture line")
+            }
+            snapshots
+        }
+
+    private fun fixtureEntry(line: List<String>) = ItemElement.mapped(line[1], line[2], line[3], line[4].takeIf(String::isNotEmpty),
+        line.getOrElse(5) { "" }, line.getOrElse(6) { "false" }.toBooleanStrict())
+
+    /** B58: the same fields come from a card whether or not it answers a tap, alone or inside another tappable element. */
+    private fun tappableCards(lines: List<List<String>>) {
+        val selected = mutableListOf<ItemElement>()
+        val cards = snapshots(lines, selected)
+        check(cards.size == 10) { "Expected ten cards" }
+        val fields = listOf(CollectionColumn("name", ColumnType.TEXT), CollectionColumn("price_inr", ColumnType.MONEY_INR))
+        val root = lines.first()[1]
+        var written: DraftCollection? = null
+        val source = CollectionPage("tappable-cards", CollectionSelection(root, "page", null, selected))
+        val receipt = collector(cards, { check(it == cards.size) }, source) { written = it }
+            .collect(CollectCommand("Cards", fields, cards.map { ElementRef(root, it.element) })).join()
+        check(receipt == CollectionReceipt(cards.size))
+        val row = listOf(CollectionCell.Text("Blue mug"), CollectionCell.Number(BigDecimal("320")))
+        check(checkNotNull(written).rows == List(cards.size) { row }) { written?.rows.toString() }
+    }
 
     private fun assertRefused(
         command: CollectCommand, items: List<ItemSnapshot>, reason: String, source: CollectionPage = fixturePage,

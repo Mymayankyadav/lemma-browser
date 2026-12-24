@@ -17,6 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 PACKAGE = "org.lemma.browser.shell.history"
 PACKAGE_PATH = pathlib.Path(*PACKAGE.split("."))
 HISTORY_SOURCES = (
+    "BlockedCount", "HiddenPart", "ReadingPosition", "SiteRequest",
     "Bookmark", "BookmarkFolder", "BookmarkSort", "HistoryAddressVisits", "HistoryDao", "HistoryDatabase",
     "HistoryEntry", "HistoryTopic", "LibrarySelection", "NetscapeBookmarks", "ReadingListEntry",
 )
@@ -35,7 +36,7 @@ def runtime_shims(directory):
         "androidx.room": {
             "Database": "Class<?>[] entities(); int version();",
             "Dao": "",
-            "Entity": "String tableName(); Index[] indices() default {};",
+            "Entity": "String tableName(); String[] primaryKeys() default {}; Index[] indices() default {};",
             "Ignore": "",
             "Index": "String[] value();",
             "Insert": "int onConflict() default 0;",

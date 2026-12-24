@@ -2,6 +2,8 @@
 package org.lemma.browser.approvals
 
 import android.view.View
+import org.lemma.browser.approvals.look.LineFill
+import org.lemma.browser.approvals.look.lineShape
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -118,7 +120,8 @@ internal fun DriveChrome.createPasskeySheet(
     }
     content.addView(fields, LinearLayout.LayoutParams(DriveChrome.MATCH, DriveChrome.WRAP))
     val reason = stack().apply {
-        background = round(palette.surfaceMuted, LemmaTokens.Shape.radius3)
+        background = if (lineQuestions) context.lineShape(LineFill.tint, 18)
+            else round(palette.surfaceMuted, LemmaTokens.Shape.radius3)
         setPadding(dp(12), dp(10), dp(12), dp(10))
         addView(heading("Why $client is asking"))
         addView(label(task.ifBlank { "This session has no task description." }, LemmaTokens.Type.supporting, palette.textSecondary))
@@ -130,7 +133,11 @@ internal fun DriveChrome.createPasskeySheet(
         restyled -> "Approve with fingerprint"
         else -> "Approve with passkey"
     }
-    val yourTurnLabel = if (fill) "I'll type it" else "I'll do it myself"
+    val yourTurnLabel = when {
+        ownerWrites(prompt) -> context.getString(R.string.line_drive_write_message)
+        fill -> "I'll type it"
+        else -> "I'll do it myself"
+    }
     val blockLabel = if (fill) "Not my request" else "Don't"
     val approve = button(approveLabel, "$approveLabel. $title", primary = true) {
         choose(PasskeyChoice.APPROVE)

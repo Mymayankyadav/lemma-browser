@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_list_history">History</string>
+    <string name="line_list_stars">Stars</string>
+    <string name="line_list_read">To read</string>
+    <string name="line_list_files">Downloads</string>
+    <string name="line_list_find_history">Find in your history</string>
+    <string name="line_list_find_star">Find a star</string>
+    <string name="line_list_find_page">Find a page</string>
+    <string name="line_list_empty">Nothing here yet</string>
+    <string name="line_list_empty_history">Each page you open leaves a line here. Private pages stay off this list.</string>
+    <string name="line_list_no_private">Private pages are never listed here, not even while they’re open.</string>
+    <string name="line_list_bad_history">Your history did not open</string>
+    <string name="line_list_bad">This list did not open</string>
+    <string name="line_list_retry">Try again</string>
+    <string name="line_list_open">Open a page</string>
+    <string name="line_list_still_here">It is still on this phone. Nothing is lost.</string>
+    <string name="line_list_name">Name</string>
+    <string name="line_list_star">This star</string>
+    <string name="line_list_keep">Keep it</string>
+    <string name="line_list_clear">Clear what it kept</string>
+    <string name="line_list_sheet">More</string>
+    <string name="line_star_folder">Keep it in</string>
+    <string name="line_star_remove">Take the star off</string>
+    <string name="line_star_bring">Bring stars in</string>
+    <string name="line_star_bring_detail">From another browser’s file, folders and all</string>
+    <string name="line_star_export">Take all of them out</string>
+    <string name="line_star_export_detail">One file any browser reads</string>
+    <string name="line_star_edit">Rename, move or remove</string>
+</resources>

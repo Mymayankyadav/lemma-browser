@@ -17,6 +17,9 @@ internal class HistoryVisits(
     private var currentAddress: String? = null
     private var currentVisit: String? = null
 
+    /** A restore hint names only a successful visit to this exact page, never a redirect target. */
+    fun visitFor(address: String?): String? = currentVisit?.takeIf { address == currentAddress }
+
     fun onPageStart(location: String) {
         loading = Load(historyAddress(location))
     }
@@ -55,3 +58,7 @@ internal class HistoryVisits(
         currentVisit = address?.let { addVisit(it, title) }
     }
 }
+
+/** Private windows do not even construct a personal writer or subscribe to its queries. */
+internal inline fun <T> personalHistory(privateMode: Boolean, create: () -> T): T? =
+    if (privateMode) null else create()

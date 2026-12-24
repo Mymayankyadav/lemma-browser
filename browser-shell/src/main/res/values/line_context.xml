@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_open_here">Open in this trail</string>
+    <string name="line_new_page">Open in a new page</string>
+    <string name="line_as_private">Open as a private page</string>
+    <string name="line_as_personal">Open as a personal page</string>
+    <string name="line_look_here">Look without leaving</string>
+    <string name="line_small_window">Opens in the small window</string>
+    <string name="line_ask_link">Ask about this link</string>
+    <string name="line_read_later">Read later</string>
+    <string name="line_context_copy">Copy</string>
+    <string name="line_share">Share</string>
+    <string name="line_save">Save</string>
+    <string name="line_picture">This picture</string>
+    <string name="line_ask_image">Ask about it</string>
+    <string name="line_save_it">Save it</string>
+    <string name="line_copy_it">Copy it</string>
+    <string name="line_share_it">Share it</string>
+    <string name="line_picture_source">Find where it comes from</string>
+    <string name="line_ask_moment">Ask about this moment</string>
+    <string name="line_keep_moment">Keep this moment as a note</string>
+    <string name="line_in_corner">Keep it playing in a corner</string>
+    <string name="line_media_save">Save it, if the site allows</string>
+    <string name="line_media_full">Fill the screen</string>
+    <string name="line_explain">Explain</string>
+    <string name="line_card">Card</string>
+    <string name="line_note">Note</string>
+    <string name="line_playing_now">Playing now</string>
+    <string name="line_back_ten">10 s back</string>
+    <string name="line_forward_ten">10 s on</string>
+    <string name="line_quiet_study">Quiet when a session starts</string>
+    <string name="line_keep_playing">Keep playing with the screen off</string>
+    <string name="line_no_autoplay">Never play by itself on this site</string>
+    <string name="line_autoplay_off">Autoplay is off for this site</string>
+    <string name="line_go_page">Go to the page</string>
+</resources>

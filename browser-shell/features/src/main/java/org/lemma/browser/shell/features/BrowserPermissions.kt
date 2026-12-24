@@ -9,6 +9,7 @@ import android.Manifest.permission.RECORD_AUDIO
 import android.app.Activity
 import android.app.AlertDialog
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate
@@ -83,6 +84,22 @@ internal class BrowserPermissions(private val activity: Activity, private val ow
     }
 
     private fun ask(origin: String, kind: Int, cancel: () -> Unit, deny: () -> Unit = cancel, grant: () -> Unit) {
+        if (BrowserChromePreferences(activity).lineLook) {
+            val headline = when (kind) {
+                R.string.browser_location -> R.string.line_location_question
+                R.string.browser_camera -> R.string.line_camera_question
+                R.string.browser_microphone -> R.string.line_mic_question
+                R.string.browser_camera_mic -> R.string.line_camera_mic_question
+                else -> R.string.browser_site_permission
+            }
+            return LineQuestions.ask(activity, owner, cancel) { request ->
+                val message = if (headline == R.string.browser_site_permission)
+                    activity.getString(R.string.browser_permission_description, origin, activity.getString(kind))
+                else activity.getString(R.string.line_permission_body, origin)
+                LineQuestions.sheet(activity, request, activity.getString(headline), message,
+                    R.string.browser_allow, grant, R.string.browser_deny, deny)
+            }
+        }
         val request = owner.begin(cancel) ?: return
         request.show(V12AlertBuilder(activity)
             .setTitle(R.string.browser_site_permission)

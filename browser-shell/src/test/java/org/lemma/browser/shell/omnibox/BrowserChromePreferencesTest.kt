@@ -10,6 +10,16 @@ import org.junit.Test
 import java.lang.reflect.Proxy
 
 class BrowserChromePreferencesTest {
+    @Test fun studyQuietIsOnAtFirstAndHonoursTheOwnersChoiceOnTheNextLaunch() {
+        val values = mutableMapOf<String, Any?>()
+        val store = fakePreferences(values)
+        assertTrue(BrowserChromePreferences(store).quietWhenStudying)
+        assertTrue(values.isEmpty())
+        BrowserChromePreferences(store).quietWhenStudying = false
+        assertFalse(BrowserChromePreferences(store).quietWhenStudying)
+        assertFalse(BrowserChromePreferences(store).lineLook)
+    }
+
     @Test fun privateLaunchUsesTheHostLookWithoutWritingToItsCachedPreferences() {
         val values = mutableMapOf<String, Any?>()
         val store = fakePreferences(values)
@@ -18,6 +28,31 @@ class BrowserChromePreferencesTest {
         BrowserChromePreferences(store).v12Look = true
         assertFalse(BrowserChromePreferences(store, launchLook = false).v12Look)
         assertTrue(BrowserChromePreferences(store).v12Look)
+    }
+
+    @Test fun privateLaunchUsesTheCurrentHostOptInEvenWhenThePrivateProcessHasCachedTheOpposite() {
+        val values = mutableMapOf<String, Any?>()
+        val store = fakePreferences(values)
+        assertFalse(BrowserChromePreferences(store).privateByDefault)
+        assertTrue(BrowserChromePreferences(store, launchPrivateByDefault = true).privateByDefault)
+        assertTrue(values.isEmpty())
+        BrowserChromePreferences(store).privateByDefault = true
+        assertFalse(BrowserChromePreferences(store, launchPrivateByDefault = false).privateByDefault)
+        assertTrue(BrowserChromePreferences(store).privateByDefault)
+    }
+
+    @Test fun profileRoutingRequiresBothTheHostOptInAndAndroid10OrLater() {
+        val store = fakePreferences(mutableMapOf())
+        val preferences = BrowserChromePreferences(store)
+        for (api in listOf(26, 27, 28, 29, 35)) assertFalse(preferences.profileRoutingEnabled(api))
+        preferences.privateByDefault = true
+        for (api in 26..28) assertFalse(preferences.profileRoutingEnabled(api))
+        assertTrue(preferences.profileRoutingEnabled(29))
+        assertTrue(preferences.profileRoutingEnabled(35))
+        assertFalse(BrowserChromePreferences(store, launchPrivateByDefault = false).profileRoutingEnabled(35))
+        val optedInLaunch = BrowserChromePreferences(store, launchPrivateByDefault = true)
+        assertFalse(optedInLaunch.profileRoutingEnabled(28))
+        assertTrue(optedInLaunch.profileRoutingEnabled(29))
     }
 
     @Test fun defaultsAndPersistedValuesAreTheSettingsContract() {
@@ -121,6 +156,42 @@ class BrowserChromePreferencesTest {
         preferences.v12Look = false
         assertFalse(BrowserChromePreferences(store).v12Look)
         assertEquals(1, redraws)
+    }
+
+    @Test fun lineNeedsBothOptInsAndOnlyInvalidatesTheChrome() {
+        val values = mutableMapOf<String, Any?>()
+        val store = fakePreferences(values)
+        val preferences = BrowserChromePreferences(store)
+        assertFalse(preferences.lineLook)
+        preferences.v12Look = true
+        assertFalse(preferences.lineLook)
+        var redraws = 0
+        val observer = preferences.observeChromeChanges { redraws++ }
+        val search = preferences.observeSearchChanges { error("a look change must not restart a search") }
+        preferences.lineLook = true
+        assertEquals(true, values["line_look"])
+        assertTrue(BrowserChromePreferences(store).lineLook)
+        assertEquals(1, redraws)
+        preferences.v12Look = false
+        assertFalse(preferences.lineLook)
+        assertEquals(2, redraws)
+        observer.close()
+        preferences.lineLook = false
+        assertEquals(2, redraws)
+        search.close()
+    }
+
+    @Test fun privateLaunchLineOverridesStalePrivateCacheWithoutWriting() {
+        val values = mutableMapOf<String, Any?>()
+        val store = fakePreferences(values)
+        fun privateLook(v12: Boolean, line: Boolean) =
+            BrowserChromePreferences(store, launchLook = v12, launchLineLook = line).lineLook
+        assertTrue(privateLook(true, true))
+        assertFalse(privateLook(false, true))
+        assertTrue(values.isEmpty())
+        values["line_look"] = true
+        assertFalse(privateLook(true, false))
+        assertEquals(mapOf("line_look" to true), values)
     }
 
     private fun fakePreferences(values: MutableMap<String, Any?>): SharedPreferences {

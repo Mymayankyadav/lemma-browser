@@ -22,6 +22,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import org.lemma.browser.core.R
+import org.lemma.browser.approvals.look.*
 import kotlin.math.roundToInt
 
 enum class SetupRuleColor { ALLOW, ASK, YOUR_TURN, BLOCK }
@@ -159,7 +160,13 @@ internal fun DriveChrome.createDriveSetup(
         setTextColor(palette.textPrimary.toInt())
         setHintTextColor(palette.textSecondary.toInt())
         typeface = context.resources.getFont(R.font.lemma_drive_body_regular)
-        background = round(palette.surfaceRaised, LemmaTokens.Shape.radius3, palette.borderDefault)
+        if (lineQuestions) {
+            lineAppearance(LineTypes.read)
+            setHintTextColor(LineWords.quiet.of(context))
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
+        background = if (lineQuestions) context.lineShape(LineFill.tint, 18) else round(palette.surfaceRaised, LemmaTokens.Shape.radius3, palette.borderDefault)
         setPadding(dp(12), dp(9), dp(12), dp(9))
     }
     layout.addView(task, LinearLayout.LayoutParams(DriveChrome.MATCH, DriveChrome.WRAP))
@@ -169,7 +176,8 @@ internal fun DriveChrome.createDriveSetup(
     layout.addView(label(if (v12) context.getString(R.string.b47c_setup_session_type) else "Rules for this session", LemmaTokens.Type.supporting, palette.textPrimary, bold = true))
     val presets = (if (v12) stack() else horizontal()).apply {
         if (v12) {
-            background = round(palette.surfaceMuted, LemmaTokens.Shape.radius3, palette.borderSubtle)
+            background = if (lineQuestions) context.lineShape(LineFill.tint, 24)
+                else round(palette.surfaceMuted, LemmaTokens.Shape.radius3, palette.borderSubtle)
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
     }
@@ -178,6 +186,11 @@ internal fun DriveChrome.createDriveSetup(
     fun markPreset() {
         for ((id, choice) in presetButtons) {
             choice.isSelected = id == preset.id
+            if (lineQuestions) {
+                choice.lineAppearance(LineTypes.button, if (choice.isSelected) LineWords.buttonWords else LineWords.words)
+                choice.background = context.lineShape(if (choice.isSelected) LineFill.fieldButton else LineFill.tint, 24)
+                continue
+            }
             choice.setTextColor((if (choice.isSelected) palette.selectionFg else palette.textPrimary).toInt())
             choice.background = round(
                 if (choice.isSelected) palette.selectionSubtle else palette.surfaceMuted, LemmaTokens.Shape.radius2,
@@ -229,7 +242,8 @@ internal fun DriveChrome.createDriveSetup(
         LemmaTokens.Type.supporting, palette.textPrimary, bold = true))
     val durations = horizontal().apply {
         if (v12) {
-            background = round(palette.surfaceMuted, LemmaTokens.Shape.radius3, palette.borderSubtle)
+            background = if (lineQuestions) context.lineShape(LineFill.tint, 24)
+                else round(palette.surfaceMuted, LemmaTokens.Shape.radius3, palette.borderSubtle)
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
     }
@@ -237,6 +251,11 @@ internal fun DriveChrome.createDriveSetup(
     fun markDuration() {
         for ((minutes, option) in timeButtons) {
             option.isSelected = minutes == duration
+            if (lineQuestions) {
+                option.lineAppearance(LineTypes.button, if (option.isSelected) LineWords.buttonWords else LineWords.words)
+                option.background = context.lineShape(if (option.isSelected) LineFill.fieldButton else LineFill.tint, 24)
+                continue
+            }
             option.setTextColor((if (option.isSelected) palette.selectionFg else palette.textPrimary).toInt())
             option.background = round(
                 if (option.isSelected) palette.selectionSubtle else palette.surfaceMuted, LemmaTokens.Shape.radius2,
@@ -263,6 +282,12 @@ internal fun DriveChrome.createDriveSetup(
         trackTintList = ColorStateList.valueOf(palette.surfaceTrack.toInt())
         isChecked = draft.historySearch
         minHeight = dp(LemmaTokens.Shape.button)
+        if (lineQuestions) {
+            lineAppearance(LineTypes.row)
+            minHeight = dp(58)
+            thumbTintList = ColorStateList.valueOf(LineWords.words.of(context))
+            trackTintList = ColorStateList.valueOf(LineFill.tint2.of(context))
+        }
     }
     layout.addView(history)
     fun selection() = DriveSetupSelection(preset.id, duration, history.isChecked, task.text.toString())
@@ -280,9 +305,9 @@ internal fun DriveChrome.createDriveSetup(
         }
         val cancelText = context.getString(R.string.b47c_setup_cancel)
         actions.addView(button(cancelText, cancelText, press = cancel).apply { id = R.id.b47c_setup_cancel },
-            LinearLayout.LayoutParams(0, dp(48), 1f))
+            LinearLayout.LayoutParams(0, if (lineQuestions) DriveChrome.WRAP else dp(48), 1f))
         actions.addView(startButton.apply { id = R.id.b47c_setup_start },
-            LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(8) })
+            LinearLayout.LayoutParams(0, if (lineQuestions) DriveChrome.WRAP else dp(48), 1f).apply { marginStart = dp(8) })
         layout.addView(actions, LinearLayout.LayoutParams(DriveChrome.MATCH, DriveChrome.WRAP))
     } else {
         layout.addView(startButton, LinearLayout.LayoutParams(DriveChrome.MATCH, DriveChrome.WRAP))
@@ -309,7 +334,8 @@ internal fun DriveChrome.createV12SetupOverlay(content: LinearLayout, title: Str
     }
     val panel = stack().apply {
         id = R.id.b47c_setup_sheet
-        background = round(palette.surfaceOverlay, LemmaTokens.Shape.radius3, palette.borderSubtle)
+        background = if (lineQuestions) context.lineShape(LineFill.sheet, 30)
+            else round(palette.surfaceOverlay, LemmaTokens.Shape.radius3, palette.borderSubtle)
         clipToOutline = true
         elevation = dp(8).toFloat()
         addView(header, LinearLayout.LayoutParams(DriveChrome.MATCH, DriveChrome.WRAP))
@@ -321,7 +347,10 @@ internal fun DriveChrome.createV12SetupOverlay(content: LinearLayout, title: Str
     return V12SetupOverlay(context, panel).apply {
         isClickable = true
         if (Build.VERSION.SDK_INT >= 28) accessibilityPaneTitle = title
-        setBackgroundColor(if (palette == LemmaTokens.v8WarmGraphite) 0x8c000000.toInt() else 0x61181716)
+        setBackgroundColor(if (lineQuestions) {
+            val alpha = if (context.lineNight) .72f else .5f
+            (LineFill.scrim.of(context) and 0xffffff) or ((alpha * 255).toInt() shl 24)
+        } else if (palette == LemmaTokens.v8WarmGraphite) 0x8c000000.toInt() else 0x61181716)
     }
 }
 

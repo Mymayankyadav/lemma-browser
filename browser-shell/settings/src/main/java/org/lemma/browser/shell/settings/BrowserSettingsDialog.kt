@@ -3,6 +3,7 @@ package org.lemma.browser.shell.settings
 
 import android.app.Activity
 import android.app.Dialog
+import android.view.KeyEvent
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.Window
 import android.view.WindowManager
@@ -26,6 +27,9 @@ internal fun openBrowserSettingsDialog(
         readSafeBrowsingStatus(activity, getSession(), result)
     }
     dialog.setContentView(view)
+    if (BrowserChromePreferences(activity).lineLook) dialog.setOnKeyListener { _, key, event ->
+        key == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP && view.handleBack()
+    }
     dialog.setOnDismissListener { onDismiss() }
     if (host.privateMode) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     dialog.show()

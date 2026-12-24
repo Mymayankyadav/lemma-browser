@@ -47,6 +47,8 @@ internal class MiniTabBinding(
     private val onChanged: () -> Unit,
 ) : AutoCloseable {
     val session = tab.session
+    var documentToken = Any()
+        private set
     private val originalMedia = session.mediaSessionDelegate
     // The full shell's menu delegate forwards playback events; the view retains their current state.
     private val fullMedia = (tab.fullView as? GeckoTabSessionView)?.view?.getTag(R.id.mini_full_tab_media)
@@ -56,6 +58,8 @@ internal class MiniTabBinding(
     private var inlineVideo: TabInlineVideo? = fullMedia?.inlineVideo
     private var closed = false
 
+    var canGoForward = false
+        private set
     var page = initial.copy(address = checkedAddress(initial.address))
         private set
     /** The last top-level load that failed, until the next web page starts (bug #78: the mini page stayed blank). */
@@ -154,6 +158,10 @@ internal class MiniTabBinding(
 
             override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
                 originalNavigation?.onCanGoForward(session, canGoForward)
+                if (this@MiniTabBinding.canGoForward != canGoForward) {
+                    this@MiniTabBinding.canGoForward = canGoForward
+                    onChanged()
+                }
             }
 
             override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
@@ -183,6 +191,8 @@ internal class MiniTabBinding(
         private val progress = object : GeckoSession.ProgressDelegate by
             (originalProgress ?: object : GeckoSession.ProgressDelegate {}) {
             override fun onPageStart(session: GeckoSession, url: String) {
+                // Invalidate a prior choice even when this is a reload of the same address.
+                documentToken = Any()
                 originalProgress?.onPageStart(session, url)
                 setFailure(miniFailureAfterPageStart(failure, url))
                 inlineVideo?.resetDocument()
@@ -338,6 +348,7 @@ internal class MiniTabBinding(
 
     private fun publishPage(updated: MiniTabPresentation) {
         if (updated == page) return
+        if (updated.address != page.address || updated.loading && !page.loading) documentToken = Any()
         page = updated
         onChanged()
     }
@@ -437,7 +448,10 @@ internal class MiniTabBinding(
 
 /** Bug #78: the failure the mini window shows after Gecko reports a top-level load error. */
 internal fun miniLoadFailure(uri: String?, error: WebRequestError): BrowserFailure =
-    BrowserFailure(BrowserError.fromGecko(error, offline = false), uri, error.code)
+    BrowserFailure(BrowserError.fromGecko(error, offline = false), uri, error.code,
+        certificate = if (error.category == WebRequestError.ERROR_CATEGORY_SECURITY) {
+            org.lemma.browser.shell.chrome.CertificateFacts.from(error.certificate)
+        } else null)
 
 /** A retry or a new web address clears the failure; the full shell's blank error document keeps it. */
 internal fun miniFailureAfterPageStart(current: BrowserFailure?, url: String): BrowserFailure? =

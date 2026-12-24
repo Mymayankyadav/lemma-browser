@@ -4,12 +4,19 @@ package org.lemma.browser.agent.watch
 import java.text.Normalizer
 
 sealed interface ViewStep {
+    /** A guide can describe only. It carries no field-edit or submit capability. */
+    class Guide(val boxes: List<GuideBox>) : ViewStep
     data class Say(val text: String, val refs: List<Reference>) : ViewStep
     data class Annotate(val marks: List<PageMark>) : ViewStep
     data object ClearMarks : ViewStep
     data class ScrollTo(val elementId: String) : ViewStep
     data class Overlay(val operation: WatchOperation, val elementIds: List<String>, val reason: String?) : ViewStep
 }
+
+enum class GuideFrom { LEMMA, YOU, EMPTY }
+class GuideLink(val label: String, val tab: String?, val url: String?, val seekSeconds: Int?)
+class GuideBox(val elementId: String, val from: GuideFrom, val title: String, val text: String,
+               val words: String?, val link: GuideLink? = null)
 
 data class Reference(val number: Int, val elementId: String, val quote: String?)
 data class PageMark(val type: MarkType, val target: MarkTarget, val number: Int? = null, val label: String? = null)
@@ -52,8 +59,8 @@ private val unsafeMarkText = Regex(
 
 private val invisibleFormat = Regex("\\p{Cf}")
 
-internal fun validMarkLabel(label: String): Boolean {
-    if (label.scalarCount() !in 1..80 || unsafeMarkText.containsMatchIn(label)) return false
+internal fun validMarkLabel(label: String, maximum: Int = 80): Boolean {
+    if (label.scalarCount() !in 1..maximum || unsafeMarkText.containsMatchIn(label)) return false
     val visible = Normalizer.normalize(label, Normalizer.Form.NFKC).replace(invisibleFormat, "")
     return !unsafeMarkText.containsMatchIn(visible)
 }

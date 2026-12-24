@@ -15,6 +15,9 @@ import android.widget.PopupWindow
 import android.widget.TextView
 import org.json.JSONObject
 import org.lemma.browser.shell.R
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.core.R as Signs
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.retireWithSession
 import org.lemma.browser.shell.sessionPortDrain
 import org.lemma.browser.shell.chrome.V12ButtonKind
@@ -62,7 +65,13 @@ internal class ReaderStyle {
     }
 }
 
-internal class ReaderWindow(
+internal class ReaderChrome(
+    val bar: (((() -> Unit) -> Unit) -> View?),
+    val bookmark: (() -> Unit)?,
+    val resume: (() -> Unit) -> Unit,
+)
+
+internal class ReaderWindow @JvmOverloads constructor(
     private val activity: Activity,
     private val privateMode: Boolean,
     private val runtime: GeckoRuntime,
@@ -73,11 +82,13 @@ internal class ReaderWindow(
     private val send: SendToReader?,
     private val listen: Boolean,
     private val notification: NarrationNotification,
+    private val chrome: ReaderChrome? = null,
     private val onDismiss: () -> Unit,
 ) : AutoCloseable {
     private val ui = Handler(Looper.getMainLooper())
     private val drain = sessionPortDrain()
     /** B43 VP03: frame v9-b10 when the v12 look is on (read when the reader opens). */
+    private val line = BrowserChromePreferences(activity).lineLook
     private val v12 = activity.toolV12()
     private val palette = V12Tokens.palette(activity)
     private val viewer = GeckoView(activity).apply {
@@ -95,8 +106,13 @@ internal class ReaderWindow(
     private var article: ReaderArticle? = null
     private var articleLocale: Locale = Locale.getDefault()
     private var secondaryDialog: Dialog? = null
+    private var voiceDialog: LineSheet? = null
+    private var refreshVoices: (() -> Unit)? = null
     private var popover: PopupWindow? = null
     private var closed = false
+    private val playbackTick = Runnable {
+        narration?.takeIf { line && !closed && it.playing }?.let(::showPlayback)
+    }
     private val close = icon(android.R.drawable.ic_menu_close_clear_cancel, R.string.page_reader_close) {
         close()
     }.apply { if (v12) v12Glyph(V12Icon.ARROW_LEFT, palette.text) }
@@ -146,11 +162,18 @@ internal class ReaderWindow(
         .apply { if (v12) v12Skip(V12Icon.ROTATE_CCW, "\u2212") }
     private val forward = icon(android.R.drawable.ic_media_ff, R.string.page_listen_next) { narration?.move(15) }
         .apply { if (v12) v12Skip(V12Icon.ROTATE_CW, "+") }
-    private val speed = activity.toolButton(R.string.page_listen_speed, ::pickSpeed).apply {
-        if (v12) {
+    private val speed = (if (line) lineAudioChip(R.string.page_listen_speed, ::pickSpeed)
+        else activity.toolButton(R.string.page_listen_speed, ::pickSpeed)).apply {
+        if (v12 && !line) {
             v12Chip(palette, on = true)
             minHeight = activity.dp(48)
             minimumHeight = activity.dp(48)
+        }
+    }
+    private val voice by lazy { lineAudioChip(R.string.line_audio_voice) { pickVoice() } }
+    private val offlineVoices by lazy {
+        lineAudioChip(R.string.line_audio_offline_voices) { pickVoice(onlyOffline = true) }.apply {
+            visibility = View.GONE
         }
     }
     /** B43: the v12 player names what it reads and how (frame v9-b10); the platform player has neither line. */
@@ -163,10 +186,48 @@ internal class ReaderWindow(
         v12Text(palette.tertiary, 12f)
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
+    private val position = if (line) android.widget.SeekBar(activity).apply {
+        contentDescription = activity.getString(R.string.line_audio_position)
+        progressTintList = android.content.res.ColorStateList.valueOf(LineFill.marigold.of(activity))
+        thumbTintList = progressTintList
+        progressBackgroundTintList = android.content.res.ColorStateList.valueOf(LineFill.track.of(activity))
+        setPadding(activity.lineDp(6), 0, activity.lineDp(6), 0)
+        setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: android.widget.SeekBar, value: Int, user: Boolean) = Unit
+            override fun onStartTrackingTouch(bar: android.widget.SeekBar) = Unit
+            override fun onStopTrackingTouch(bar: android.widget.SeekBar) { narration?.selectSentence(bar.progress) }
+        })
+    } else null
+
     private val player = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         visibility = View.GONE
-        if (v12) {
+        if (line) {
+            background = activity.lineShape(LineFill.raised, 32)
+            val inset = activity.lineDp(16)
+            setPadding(inset, activity.lineDp(14), inset, inset)
+            playerStatus.setTextColor(LineWords.white.of(activity))
+            playerStatus.textSize = 18f
+            playerStatus.typeface = activity.lineWords("", LineTypes.section).typeface
+            addView(LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(playerStatus, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                addView(activity.lineIconButton(activity.getString(R.string.line_audio_close),
+                    Signs.drawable.line_icon_close, tint = LineWords.white) { closePlayer() })
+            })
+            addView(checkNotNull(position), MATCH_PARENT, activity.lineDp(30))
+            back.contentDescription = activity.getString(R.string.line_prev_sentence)
+            forward.contentDescription = activity.getString(R.string.line_next_sentence)
+            back.setOnClickListener { narration?.let { it.selectSentence(it.sentenceIndex - 1) } }
+            forward.setOnClickListener { narration?.let { it.selectSentence(it.sentenceIndex + 1) } }
+            back.lineControl(Signs.drawable.line_icon_undo)
+            forward.lineControl(Signs.drawable.line_icon_redo)
+            play.lineControl(Signs.drawable.line_icon_play, true)
+            addView(linePlayerControls(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                topMargin = activity.lineDp(6)
+            })
+            addView(offlineVoices, MATCH_PARENT, WRAP_CONTENT)
+        } else if (v12) {
             // Frame `.player`: the surface over a hairline, 10 12 at the edges, the controls 18 apart.
             setBackgroundColor(palette.surface)
             elevation = activity.dp(8).toFloat()
@@ -202,6 +263,43 @@ internal class ReaderWindow(
     private var v12Bar: View? = null
     private val dialog = activity.toolScreen(privateMode, LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
+        if (line) {
+            setBackgroundColor(LineFill.paper.of(activity))
+            addView(LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(activity.lineDp(12), activity.lineDp(4), activity.lineDp(12), 0)
+                addView(activity.lineIconButton(activity.getString(R.string.page_reader_close),
+                    Signs.drawable.line_icon_close, onTap = { close() }))
+                addView(View(activity), LinearLayout.LayoutParams(0, 0, 1f))
+                addView(activity.lineIconButton(activity.getString(R.string.page_listen),
+                    Signs.drawable.line_icon_ear) { if (listenButton.isEnabled) startListening() })
+                val settings = activity.lineIconButton(activity.getString(R.string.page_reader_appearance),
+                    Signs.drawable.line_icon_sun) { showAppearance() }
+                addView(settings)
+                v12Bar = settings
+                chrome?.bookmark?.let { save ->
+                    addView(activity.lineIconButton(activity.getText(R.string.line_reader_star),
+                        Signs.drawable.line_icon_bookmark) { leaveReader(save) })
+                }
+                sendButton?.let { button ->
+                    addView(activity.lineIconButton(activity.getString(R.string.page_reader_send),
+                        Signs.drawable.line_icon_book) { if (button.isEnabled) button.performClick() })
+                }
+            })
+            status.setTextColor(LineWords.paperQuiet.of(activity))
+            status.textSize = 17f
+            addView(status, MATCH_PARENT, WRAP_CONTENT)
+            addView(viewer, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(player, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                setMargins(activity.lineDp(12), activity.lineDp(8), activity.lineDp(12), activity.lineDp(20))
+            })
+            chrome?.bar?.invoke(::leaveReader)?.let { bar ->
+                addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    setMargins(activity.lineDp(12), 0, activity.lineDp(12), activity.lineDp(10))
+                })
+            }
+            return@apply
+        }
         if (v12) {
             // Frame v9-b10 `.rtop`: back, "Reader view", Aa and Send to Reader in one 56 bar over a hairline.
             addView(LinearLayout(activity).apply {
@@ -325,7 +423,14 @@ internal class ReaderWindow(
         status.setText(R.string.page_reader_unavailable)
     }
 
+    private fun leaveReader(action: () -> Unit) {
+        if (closed) return
+        close()
+        chrome?.resume?.invoke(action)
+    }
+
     private fun showAppearance() {
+        if (line) return showLineAppearance()
         if (v12) return showV12Appearance()
         val controls = activity.toolColumn()
         val size = TextView(activity)
@@ -366,6 +471,78 @@ internal class ReaderWindow(
      * B43: frame v9-b10's text panel: Text size with its − and + steppers, line spacing as the segmented control and
      * the Day, Sepia and Night tiles; a popover under Aa (a sheet in a private tab, which keeps it secure).
      */
+    private fun lineDialog(title: Int, content: View, dismissed: (() -> Unit)? = null) {
+        retireVoicePicker()
+        secondaryDialog?.dismiss()
+        secondaryDialog = LineSheet(activity, activity.getText(title), content).also { sheet ->
+            if (privateMode) sheet.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            if (dismissed != null) sheet.setOnDismissListener { dismissed() }
+            sheet.show()
+        }
+    }
+
+    private fun retireVoicePicker() {
+        if (voiceDialog == null) return
+        voiceDialog = null
+        refreshVoices = null
+        narration?.dismissVoiceChoices()
+    }
+
+    private fun showLineAppearance() {
+        val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val percent = activity.lineWords("", LineTypes.section).apply {
+            gravity = Gravity.CENTER
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        val less = activity.lineIconButton(activity.getText(R.string.page_reader_smaller), Signs.drawable.line_icon_minus) {}
+        val more = activity.lineIconButton(activity.getText(R.string.page_reader_larger), Signs.drawable.line_icon_plus) {}
+        fun size() {
+            percent.text = NumberFormat.getPercentInstance().format(style.sizePercent / 100.0)
+            less.isEnabled = style.size > 0
+            more.isEnabled = style.size < style.sizeCount - 1
+            less.alpha = if (less.isEnabled) 1f else .45f
+            more.alpha = if (more.isEnabled) 1f else .45f
+        }
+        less.setOnClickListener { style.size--; size(); sendStyle() }
+        more.setOnClickListener { style.size++; size(); sendStyle() }
+        size()
+        column.addView(LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(less)
+            addView(percent, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(more)
+        })
+        fun choices(title: Int, labels: List<Int>, selected: Int, change: (Int) -> Unit) {
+            column.addView(activity.lineWords(activity.getText(title), LineTypes.row))
+            val options = LinearLayout(activity).apply {
+                if (activity.lineLarge || activity.resources.configuration.screenWidthDp < 390) orientation = LinearLayout.VERTICAL
+            }
+            fun draw(index: Int) {
+                options.removeAllViews()
+                labels.forEachIndexed { i, label ->
+                    val choice = LineButtons.button(activity, activity.getText(label),
+                        if (i == index) LineButtons.Style.CHOSEN else LineButtons.Style.CHIP) {
+                        change(i)
+                        sendStyle()
+                        draw(i)
+                    }
+                    val params = if (options.orientation == LinearLayout.VERTICAL) LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+                        else LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+                    options.addView(choice, params.apply { setMargins(0, activity.lineDp(6), activity.lineDp(4), activity.lineDp(12)) })
+                }
+            }
+            draw(selected)
+            column.addView(options)
+        }
+        choices(R.string.page_reader_theme, ReaderTheme.entries.map { it.label }, style.theme.ordinal) {
+            style.theme = ReaderTheme.entries[it]
+        }
+        choices(R.string.page_reader_spacing, ReaderSpacing.entries.map { it.label }, style.spacing.ordinal) {
+            style.spacing = ReaderSpacing.entries[it]
+        }
+        lineDialog(R.string.page_reader_appearance, column)
+    }
+
     private fun showV12Appearance() {
         val gap = activity.dp(14)
         val content = LinearLayout(activity).apply {
@@ -452,8 +629,57 @@ internal class ReaderWindow(
 
     private fun sendStyle() {
         port?.postMessage(JSONObject().put("type", "style")
+            .put("line", line).put("night", line && activity.lineNight)
+            .apply { if (line) put("left", activity.getString(R.string.line_minutes_left)) }
             .put("theme", style.theme.name.lowercase(Locale.ROOT)).put("size", style.sizeValue)
             .put("spacing", style.spacing.name.lowercase(Locale.ROOT)))
+    }
+
+    private fun closePlayer() {
+        ui.removeCallbacks(playbackTick)
+        retireVoicePicker()
+        secondaryDialog?.dismiss()
+        narration?.close()
+        narration = null
+        player.visibility = View.GONE
+        port?.postMessage(JSONObject().put("type", "highlight").put("start", -1).put("end", -1))
+    }
+
+    private fun ImageButton.lineControl(drawable: Int, main: Boolean = false) {
+        setImageResource(drawable)
+        val ink = if (main) LineWords.onGold else LineWords.white
+        imageTintList = android.content.res.ColorStateList.valueOf(ink.of(activity))
+        scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+        val pad = activity.lineDp(if (main) 16 else 13)
+        setPadding(pad, pad, pad, pad)
+        background = if (main) activity.lineShape(LineFill.marigold, 31) else null
+    }
+
+    private fun lineAudioChip(label: Int, action: () -> Unit) = activity.lineWords(activity.getString(label),
+        LineType(17f, 20f, 580), LineWords.white).apply {
+        gravity = Gravity.CENTER
+        minimumHeight = activity.lineDp(48)
+        setPadding(activity.lineDp(17), 0, activity.lineDp(17), 0)
+        background = activity.lineShape(null, 24, LineEdge.raisedEdge)
+        isFocusable = true
+        setOnClickListener { action() }
+    }
+
+    private fun linePlayerControls(): View {
+        fun controls(items: List<View>) = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            items.forEachIndexed { index, control ->
+                if (index > 0) addView(View(activity), LinearLayout.LayoutParams(0, 0, 1f))
+                val size = when (control) { play -> 62; back, forward -> 54; else -> null }
+                addView(control, if (size == null) LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT)
+                    else LinearLayout.LayoutParams(activity.lineDp(size), activity.lineDp(size)))
+            }
+        }
+        return if (activity.lineLarge) LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(controls(listOf(back, play, forward)), MATCH_PARENT, WRAP_CONTENT)
+            addView(controls(listOf(speed, voice)), MATCH_PARENT, WRAP_CONTENT)
+        } else controls(listOf(speed, back, play, forward, voice))
     }
 
     private fun startListening() {
@@ -467,13 +693,15 @@ internal class ReaderWindow(
             port?.postMessage(JSONObject().put("type", "highlight")
                 .put("start", sentence?.start ?: -1).put("end", sentence?.end ?: -1))
         }
+        if (line) player.enableVoiceChoice(NarrationVoicePreferences(activity, privateMode),
+            privateMode = privateMode, sampleSentence = activity.getString(R.string.line_audio_sample))
         narration = player
         showPlayback(player)
         player.play()
     }
 
     private fun showPlayback(narration: AndroidNarration) {
-        if (closed) return
+        if (closed || (line && this.narration !== narration)) return
         val ready = narration.state == AndroidNarration.State.READY
         listOf(play, back, forward, speed).forEach {
             it.isEnabled = ready
@@ -488,7 +716,36 @@ internal class ReaderWindow(
                 else -> R.string.page_listen_paused
             }
         }
-        if (v12) {
+        if (line) {
+            voice.isEnabled = narration.state != AndroidNarration.State.PREPARING
+            voice.alpha = if (voice.isEnabled) 1f else 0.4f
+            status.visibility = View.GONE
+            val remaining = if (ready) narration.secondsLeft else null
+            val label = if (narration.needsInternet) activity.getString(R.string.line_audio_voice_network)
+                else remaining?.let { activity.getString(R.string.line_audio_left, it / 60, it % 60) }
+                    ?: activity.getString(words)
+            if (playerStatus.text.toString() != label) playerStatus.text = label
+            offlineVoices.visibility = if (narration.needsInternet) View.VISIBLE else View.GONE
+            refreshVoices?.invoke()
+            ui.removeCallbacks(playbackTick)
+            if (narration.playing) ui.postDelayed(playbackTick, 1_000L)
+            position?.apply {
+                max = narration.lastSentence
+                progress = narration.sentenceIndex
+                isEnabled = ready && max > 0
+                setOnKeyListener { _, key, event ->
+                    val direction = when (key) {
+                        android.view.KeyEvent.KEYCODE_DPAD_LEFT -> -1
+                        android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> 1
+                        else -> 0
+                    }
+                    if (direction != 0 && event.action == android.view.KeyEvent.ACTION_DOWN)
+                        narration.selectSentence(narration.sentenceIndex + direction)
+                    direction != 0
+                }
+            }
+            play.setImageResource(if (narration.playing) Signs.drawable.line_icon_pause else Signs.drawable.line_icon_play)
+        } else if (v12) {
             // Frame v9-b10 names the state under the title in the player, so the line over the article goes.
             status.visibility = View.GONE
             playerStatus.setText(words)
@@ -501,7 +758,7 @@ internal class ReaderWindow(
         }
         play.contentDescription = activity.getString(if (narration.playing) R.string.browser_pause else R.string.browser_play)
         speed.text = activity.getString(R.string.page_listen_speed, localRate(narration.speed))
-        if (v12) {
+        if (v12 || line) {
             // The frame's chip reads "1.2×"; TalkBack keeps "Playback speed, 1.2×".
             speed.contentDescription = speed.text
             speed.text = activity.getString(R.string.page_listen_rate, localRate(narration.speed))
@@ -513,11 +770,95 @@ internal class ReaderWindow(
         val rates = (8..20).map { it / 10f }
         val choices = activity.toolColumn()
         val labels = rates.map { activity.getString(R.string.page_listen_rate, localRate(it)) }
+        if (line) {
+            rates.forEachIndexed { i, rate ->
+                choices.addView(LineRows.row(activity, labels[i],
+                    icon = if (rate == active.speed) Signs.drawable.line_icon_check else null) {
+                    if (narration === active) active.setSpeed(rate)
+                    secondaryDialog?.dismiss()
+                })
+            }
+            return lineDialog(R.string.page_listen_choose_speed, choices)
+        }
         addChoices(choices, R.string.page_listen_choose_speed, labels, rates.indexOf(active.speed)) {
             active.setSpeed(rates[it])
             secondaryDialog?.dismiss()
         }
         secondaryDialog = activity.toolDialog(privateMode, R.string.page_listen_choose_speed, choices).also { it.show() }
+    }
+
+    private fun pickVoice(onlyOffline: Boolean = false) {
+        val active = narration ?: return
+        if (!line || closed) return
+        retireVoicePicker()
+        active.pause()
+        val choices = activity.toolColumn()
+        var sheet: LineSheet? = null
+        var offlineOnly = onlyOffline
+        fun currentSheet(): LineSheet? = sheet?.takeIf {
+            !closed && narration === active && voiceDialog === it && it.acceptingInput
+        }
+        fun render() {
+            choices.removeAllViews()
+            if (active.needsInternet) {
+                choices.addView(activity.lineWords(activity.getText(R.string.line_audio_voice_network),
+                    LineTypes.second, LineWords.quiet))
+                if (!offlineOnly) choices.addView(LineRows.row(activity,
+                    activity.getText(R.string.line_audio_offline_voices)) {
+                    if (currentSheet() != null) {
+                        offlineOnly = true
+                        active.dismissVoiceChoices()
+                        render()
+                    }
+                })
+            }
+            if (active.voices.none { !offlineOnly || !it.needsNetwork }) {
+                choices.addView(activity.lineWords(activity.getText(R.string.page_listen_unavailable),
+                    LineTypes.second, LineWords.quiet))
+                choices.addView(LineRows.row(activity, activity.getText(R.string.line_audio_voice_settings)) {
+                    val current = currentSheet()
+                    if (current != null) {
+                        retireVoicePicker()
+                        current.dismissImmediately()
+                        try {
+                            activity.startActivity(android.content.Intent("com.android.settings.TTS_SETTINGS"))
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_SETTINGS))
+                        }
+                    }
+                })
+            }
+            active.voices.forEachIndexed { index, option ->
+                if (offlineOnly && option.needsNetwork) return@forEachIndexed
+                val row = LineRows.row(activity, activity.getString(R.string.line_audio_voice_number, index + 1),
+                    detail = if (option.needsNetwork) activity.getString(R.string.line_audio_voice_network) else null,
+                    icon = if (option.id == active.selectedVoiceId) Signs.drawable.line_icon_check else null) {
+                    if (currentSheet() != null) active.chooseVoice(option.id)
+                }
+                row.isSelected = option.id == active.selectedVoiceId
+                choices.addView(row)
+                if (option.needsNetwork && option.id == active.candidateVoiceId) {
+                    choices.addView(LineRows.row(activity, activity.getText(R.string.line_audio_use_article)) {
+                        val current = currentSheet()
+                        if (current != null && active.useVoiceForArticle(option.id)) {
+                            retireVoicePicker()
+                            current.dismissImmediately()
+                        }
+                    })
+                }
+            }
+        }
+        render()
+        lineDialog(R.string.line_audio_voice, choices) {
+            if (voiceDialog === sheet) {
+                voiceDialog = null
+                refreshVoices = null
+                active.dismissVoiceChoices()
+            }
+        }
+        sheet = secondaryDialog as? LineSheet
+        voiceDialog = sheet
+        refreshVoices = { if (currentSheet() != null) render() }
     }
 
     private fun localRate(rate: Float): String = NumberFormat.getNumberInstance().apply {
@@ -549,6 +890,8 @@ internal class ReaderWindow(
     override fun close() {
         if (closed) return
         closed = true
+        voiceDialog = null
+        refreshVoices = null
         ui.removeCallbacksAndMessages(null)
         narration?.close()
         narration = null

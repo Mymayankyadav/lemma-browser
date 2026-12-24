@@ -13,6 +13,7 @@ import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import java.io.File
 import java.io.FileNotFoundException
 import java.util.concurrent.Executors
@@ -23,11 +24,13 @@ class MemorySignalJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         running = params
         val memory = BrowserMemoryRuntime.inbox(applicationContext)
-        BrowserMemoryRuntime.run({ memory.state().categories }) { categories ->
+        val line = BrowserChromePreferences(applicationContext).lineLook
+        BrowserMemoryRuntime.run({ memory.state().categories to memory.proposalRevision() }) { seed ->
             if (running !== params) return@run
-            val selected = categories.getOrDefault(emptySet())
+            val selected = seed.getOrNull()?.first.orEmpty()
+            val revision = seed.getOrNull()?.second ?: -1L
             if (selected.isEmpty()) {
-                finish(params, categories.isFailure)
+                finish(params, seed.isFailure)
                 return@run
             }
             val now = System.currentTimeMillis()
@@ -39,8 +42,9 @@ class MemorySignalJob : JobService() {
                 }
                 BrowserMemoryRuntime.run({
                     if (running === params) {
-                        val proposals = MemorySignals.analyze(history.getOrThrow(), selected, now)
-                        if (running === params) memory.propose(proposals)
+                        val proposals = if (line) MemorySignals.withOrigins(history.getOrThrow(), selected, now)
+                        else MemoryProposals(MemorySignals.analyze(history.getOrThrow(), selected, now), emptyMap())
+                        if (running === params) memory.propose(proposals, revision)
                     }
                 }) { finish(params, it.isFailure) }
             }
@@ -106,6 +110,7 @@ internal class MemoryInboxFile(snapshot: File) : MemoryStateFile {
             dismissed = snapshot.getJSONArray("dismissed").map { getString(it) }.toSet(),
             uncommittedKeeps = snapshot.optJSONArray("uncommittedKeeps")?.map { getJSONObject(it).memory() }.orEmpty(),
             editedDrafts = snapshot.optJSONArray("editedDrafts")?.map { getString(it) }.orEmpty().toSet(),
+            origins = MemoryOriginCodec.read(snapshot.optJSONArray("origins")),
         )
     }
 
@@ -117,6 +122,7 @@ internal class MemoryInboxFile(snapshot: File) : MemoryStateFile {
             .put("dismissed", JSONArray(state.dismissed.toList()))
             .put("uncommittedKeeps", JSONArray(state.uncommittedKeeps.map(::json)))
             .put("editedDrafts", JSONArray(state.editedDrafts.toList()))
+            .put("origins", MemoryOriginCodec.write(state.origins))
         val output = file.startWrite()
         try {
             output.write(snapshot.toString().toByteArray(Charsets.UTF_8))

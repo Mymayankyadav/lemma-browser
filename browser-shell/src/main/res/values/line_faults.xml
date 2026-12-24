@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_back_page">Go back</string>
+    <string name="line_retry">Try again</string>
+    <string name="line_try_now">Try now</string>
+    <string name="line_edit_address">Change the address</string>
+    <string name="line_search_instead">Search instead</string>
+    <string name="line_go_there">Go there</string>
+    <string name="line_reopen">Open it again</string>
+    <string name="line_close_it">Close it</string>
+    <string name="line_return">Take me back</string>
+    <string name="line_read_saved">Read something saved</string>
+    <string name="line_site">This site</string>
+    <string name="line_stopped">This page stopped</string>
+    <string name="line_no_memory">The phone ran out of memory. What you typed here may be gone.</string>
+    <string name="line_lost">Your other pages stay open. What you typed here may be gone.</string>
+    <string name="line_rule">A rule stops this page</string>
+    <string name="line_rule_detail">One of your browser rules does not let %1$s open.</string>
+    <string name="line_certificate">It can’t prove who it is</string>
+    <string name="line_certificate_detail">This may not be %1$s. Don’t type a password or a card here.</string>
+    <string name="line_phishing">This page may steal passwords.</string>
+    <string name="line_phishing_detail">%1$s is on Google’s list of pages that copy others to get passwords.</string>
+    <string name="line_harm">This page may harm your phone.</string>
+    <string name="line_harm_detail">%1$s is on Google’s list of harmful pages.</string>
+    <string name="line_unwanted">This page may install things you don’t want.</string>
+    <string name="line_unwanted_detail">%1$s is on Google’s list of pages that offer unwanted software.</string>
+    <string name="line_offline">No connection</string>
+    <string name="line_offline_detail">The page is waiting. Try again when you’re back.</string>
+    <string name="line_name_error">Nobody answers to that name</string>
+    <string name="line_known_host">“%1$s” doesn’t exist. Did you mean %2$s?</string>
+    <string name="line_unknown_host">“%1$s” doesn’t exist, or your network can’t find it. Look at the spelling.</string>
+    <string name="line_too_slow">It takes too long</string>
+    <string name="line_too_slow_detail">%1$s did not answer in time. Your connection may be weak.</string>
+    <string name="line_network">This page did not load</string>
+    <string name="line_network_detail">%1$s did not answer. Try again, or look at the address.</string>
+    <string name="line_cert_names">The certificate names %1$s.</string>
+    <string name="line_cert_ended">It expired on %1$s.</string>
+    <string name="line_cert_future">It is valid only from %1$s.</string>
+    <string name="line_cert_site">Site requested · %1$s</string>
+    <string name="line_cert_issuer">Issuer shown · %1$s</string>
+    <string name="line_cert_until">Expiry date · %1$s</string>
+    <string name="line_cert_code">Browser error · %1$d</string>
+    <string name="line_cert_unknown">The browser gave no certificate details.</string>
+</resources>

@@ -22,6 +22,7 @@
     <string name="page_menu">Menu</string>
     <string name="close_popup">Close pop-up</string>
     <string name="popup_capacity">Close a tab to open this pop-up</string>
+    <string name="popup_kept">Opened behind this pop-up. Close it to see the new tab.</string>
     <string name="reload_page">Reload</string>
     <string name="desktop_site">Desktop site</string>
     <string name="share_page">Share</string>

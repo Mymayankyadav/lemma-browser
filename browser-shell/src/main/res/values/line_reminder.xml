@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_reminder_action">Remind me on %1$s</string>
+    <string name="line_reminder_saved">It’s in your tasks for %1$s</string>
+    <string name="line_reminder_undo">Undo</string>
+    <string name="line_reminder_failed">Couldn’t add this to your tasks.</string>
+    <string name="line_reminder_undo_failed">Couldn’t remove this from your tasks.</string>
+</resources>

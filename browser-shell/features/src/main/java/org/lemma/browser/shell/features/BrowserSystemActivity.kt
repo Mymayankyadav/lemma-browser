@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class BrowserSystemActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (DownloadNotifications.dispatch(this, intent)) {
+        if (DownloadNotifications.dispatch(this, intent) || SiteNotices.dispatch(this, intent)) {
             finish()
             return
         }
@@ -78,24 +78,6 @@ class BrowserSystemActivity : Activity() {
         }
     }
 
-    private fun stage(uri: Uri): Uri {
-        if (uri.scheme != "content") throw IOException("Invalid selection")
-        val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) cursor.getString(0) else null
-        }
-        val directory = File(cacheDir, "lemma-uploads/${UUID.randomUUID()}")
-        if (!directory.mkdirs()) throw IOException("Could not stage selection")
-        val destination = File(directory, safeFileName(name.orEmpty()))
-        try {
-            val input = contentResolver.openInputStream(uri) ?: throw IOException("Could not open selection")
-            input.use { source -> destination.outputStream().use { source.copyTo(it) } }
-            return Uri.fromFile(destination)
-        } catch (error: Exception) {
-            directory.deleteRecursively()
-            throw error
-        }
-    }
-
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grants: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grants)
         if (requestCode == PERMISSION) deliver(permissionsGranted(permissions, grants))
@@ -137,6 +119,55 @@ class BrowserSystemActivity : Activity() {
         private const val DOCUMENT_PICKER = "document-picker"
         private const val RELEASE_DOCUMENT = "release-document"
         private val uploads = Executors.newSingleThreadExecutor()
+
+        private fun android.content.Context.stage(uri: Uri, expected: Long? = null): Uri {
+            if (uri.scheme != "content") throw IOException("Invalid selection")
+            val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+            val directory = File(cacheDir, "lemma-uploads/${UUID.randomUUID()}")
+            if (!directory.mkdirs()) throw IOException("Could not stage selection")
+            val destination = File(directory, safeFileName(name.orEmpty()))
+            try {
+                val input = contentResolver.openInputStream(uri) ?: throw IOException("Could not open selection")
+                val copied = input.use { source -> destination.outputStream().use { out ->
+                    if (expected == null) source.copyTo(out) else {
+                        val bytes = ByteArray(DEFAULT_BUFFER_SIZE)
+                        var total = 0L
+                        while (true) {
+                            val count = source.read(bytes)
+                            if (count < 0) break
+                            total += count
+                            if (total > expected) throw IOException("File changed")
+                            out.write(bytes, 0, count)
+                        }
+                        total
+                    }
+                } }
+                if (expected != null && copied != expected) throw IOException("File changed")
+                return Uri.fromFile(destination)
+            } catch (error: Exception) {
+                directory.deleteRecursively()
+                throw error
+            }
+        }
+
+        /** Use the normal upload directory only after the owner picked a specific recent file. */
+        internal fun recentUpload(
+            activity: Activity, file: org.lemma.browser.approvals.look.AppFile, receive: (Uri?) -> Unit,
+        ) {
+            uploads.execute {
+                val copy = runCatching {
+                    val resolver = activity.contentResolver
+                    require(file.uri.scheme == "content" && resolver.getType(file.uri) == file.kind)
+                    resolver.query(file.uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
+                        require(it.moveToFirst() && !it.isNull(0) && it.getLong(0) == file.size)
+                    }
+                    activity.stage(file.uri, file.size)
+                }.getOrNull()
+                activity.runOnUiThread { receive(copy) }
+            }
+        }
 
         internal fun removeUpload(uri: Uri) {
             if (uri.scheme != "file") return
@@ -231,7 +262,7 @@ class BrowserSystemActivity : Activity() {
             }
         }
 
-        private fun afterWindowFocus(activity: Activity, ready: (Boolean) -> Unit) {
+        internal fun afterWindowFocus(activity: Activity, ready: (Boolean) -> Unit) {
             if (activity.isFinishing || activity.isDestroyed) {
                 ready(false)
                 return

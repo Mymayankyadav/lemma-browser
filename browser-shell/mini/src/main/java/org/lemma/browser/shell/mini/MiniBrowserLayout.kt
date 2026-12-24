@@ -36,7 +36,11 @@ data class MiniLayoutRequest(
 internal val MiniState.isDocked: Boolean get() = this == MiniState.DOCK_BOTTOM || this == MiniState.DOCK_SIDE
 internal val MiniState.isWindow: Boolean get() = this == MiniState.FLOAT || isDocked
 
-internal class MiniBrowserLayout(private val v12: Boolean = false) {
+private const val PAGE_MIN = 360f
+internal const val PAIR_GRIP = 26f
+
+internal class MiniBrowserLayout(private val v12: Boolean = false, private val line: Boolean = false) {
+    private val margin get() = if (line) 12f else MARGIN
     private enum class Horizontal { LEFT, CENTER, RIGHT }
     private data class FloatOffset(val left: Float, val top: Float)
 
@@ -57,9 +61,35 @@ internal class MiniBrowserLayout(private val v12: Boolean = false) {
     private var bubbleLeft = false
     private var bubbleY = 0.65f
     private var dragBounds: MiniBounds? = null
-    private var bottomFraction = if (v12) 0.42f else 0.50f
+    private var bottomFraction = if (line) 0.56f else if (v12) 0.42f else 0.50f
     private var sideFraction = if (v12) 0.38f else 0.40f
     private var dockPreview: Float? = null
+    private var pairFraction = .5f
+    private var chosenArea: MiniBounds? = null
+
+    // The containing window sets the usable rectangle below the toolbar and beside the tray.
+    val pairArea: MiniBounds? get() = chosenArea?.takeIf {
+        line && viewport.width >= 840f && it.width >= 2 * PAGE_MIN + PAIR_GRIP && it.height > 0 &&
+            it.left >= 0 && it.top >= 0 && it.right <= viewport.right + .5f && it.bottom <= viewport.bottom + .5f
+    }
+
+    fun placePair(area: MiniBounds?) {
+        if (chosenArea != area) dockPreview = null
+        chosenArea = area
+    }
+
+    fun pairShare(x: Float): Float {
+        val area = pairArea ?: return .5f
+        return ((area.right - x - PAIR_GRIP / 2) / (area.width - PAIR_GRIP)).coerceIn(0f, 1f)
+    }
+
+    private fun pairSplit(area: MiniBounds): MiniLayoutRequest {
+        val usable = area.width - PAIR_GRIP
+        val second = (usable * (dockPreview ?: pairFraction)).coerceIn(PAGE_MIN, usable - PAGE_MIN)
+        val first = usable - second
+        return pageRequest(MiniBounds(area.left + first + PAIR_GRIP, area.top, second, area.height),
+            area.copy(width = first), second / usable)
+    }
     private var omniboxWorkspace: MiniBounds? = null
 
     fun setViewport(width: Float, height: Float, wide: Boolean) {
@@ -74,9 +104,10 @@ internal class MiniBrowserLayout(private val v12: Boolean = false) {
         if (state == MiniState.BUBBLE) return MiniLayoutRequest(dragBounds ?: bubbleBounds(), viewport)
         if (state == MiniState.FLOAT) return pageRequest(dragBounds ?: floatBounds(), viewport)
 
+        if (state == MiniState.DOCK_SIDE) pairArea?.let { return pairSplit(it) }
         val fraction = dockPreview ?: dockFraction()
         if (workspaceKeyboard && !omnibox) {
-            val split = bottomSplit(minOf(STRIP_HEIGHT, viewport.height))
+            val split = bottomSplit(minOf(if (line) 54f else STRIP_HEIGHT, viewport.height))
             return MiniLayoutRequest(split.first, split.second, dockFraction = fraction, dockCollapsed = true)
         }
         val split = dockSplit(fraction)
@@ -95,6 +126,11 @@ internal class MiniBrowserLayout(private val v12: Boolean = false) {
     }
 
     fun snapDock(fraction: Float) {
+        if (pairArea != null) {
+            pairFraction = fraction.coerceIn(dockSnaps().first(), dockSnaps().last())
+            dockPreview = null
+            return
+        }
         val snapped = dockSnaps().minBy { abs(it - fraction) }
         if (wide) sideFraction = snapped else bottomFraction = snapped
         dockPreview = null
@@ -195,14 +231,14 @@ internal class MiniBrowserLayout(private val v12: Boolean = false) {
         val current = floatBounds()
         val resized = sizedFloat(current.left, current.top, current.width + dx, current.height + dy)
         floatSize = resized.width to resized.height
-        if (v12 && (resized.width != current.width || resized.height != current.height)) floatPreset = null
+        if ((v12 || line) && (resized.width != current.width || resized.height != current.height)) floatPreset = null
         floatOffset = FloatOffset(resized.left, resized.top)
     }
 
     fun quickSize(action: MiniAction) {
         floatSize = when (action) {
             MiniAction.SIZE_SMALL -> MIN_WIDTH to MIN_HEIGHT
-            MiniAction.SIZE_MEDIUM -> 400f to (if (v12) 356f else 340f)
+            MiniAction.SIZE_MEDIUM -> 400f to (if (line) 396f else if (v12) 356f else 340f)
             MiniAction.SIZE_LARGE -> 520f to 480f
             else -> return
         }
@@ -221,7 +257,11 @@ internal class MiniBrowserLayout(private val v12: Boolean = false) {
         else -> null
     }
 
-    private fun dockSnaps() = if (v12) listOf(0.35f, if (wide) 0.38f else 0.42f, 0.65f) else DOCK_SNAPS
+    private fun dockSnaps() = pairArea?.let { area ->
+        val limit = PAGE_MIN / (area.width - PAIR_GRIP)
+        listOf(limit, .5f, 1f - limit)
+    } ?: if (line && !wide) listOf(0.35f, 0.56f, 0.65f)
+        else if (v12) listOf(0.35f, if (wide) 0.38f else 0.42f, 0.65f) else DOCK_SNAPS
 
     private fun pageRequest(
         bounds: MiniBounds, workspace: MiniBounds, fraction: Float? = null, omnibox: Boolean = false,
@@ -231,7 +271,7 @@ internal class MiniBrowserLayout(private val v12: Boolean = false) {
             omniboxOverWorkspace = omnibox)
     }
 
-    private fun dockFraction() = if (wide) sideFraction else bottomFraction
+    private fun dockFraction() = if (pairArea != null) pairFraction else if (wide) sideFraction else bottomFraction
 
     private fun dockSplit(fraction: Float): Pair<MiniBounds, MiniBounds> {
         if (!wide) return bottomSplit(viewport.height * fraction)
@@ -245,7 +285,8 @@ internal class MiniBrowserLayout(private val v12: Boolean = false) {
     }
 
     private fun floatBounds(): MiniBounds {
-        val (width, height) = floatSize ?: (viewport.width - MARGIN * 2 to viewport.height * (if (v12) 0.48f else 0.46f))
+        val (width, height) = floatSize ?: (viewport.width - margin * 2 to
+            if (line) 396f else viewport.height * (if (v12) 0.48f else 0.46f))
         return floatOffset?.let { sizedFloat(it.left, it.top, width, height) } ?: anchoredFloat(width, height)
     }
 
@@ -254,11 +295,11 @@ internal class MiniBrowserLayout(private val v12: Boolean = false) {
         val freeWidth = viewport.width - sized.width
         val freeHeight = viewport.height - sized.height
         val left = when (floatHorizontal) {
-            Horizontal.LEFT -> minOf(MARGIN, freeWidth / 2)
+            Horizontal.LEFT -> minOf(margin, freeWidth / 2)
             Horizontal.CENTER -> freeWidth / 2
-            Horizontal.RIGHT -> freeWidth - minOf(MARGIN, freeWidth / 2)
+            Horizontal.RIGHT -> freeWidth - minOf(margin, freeWidth / 2)
         }
-        val top = if (floatAtTop) minOf(MARGIN, freeHeight / 2) else freeHeight - minOf(MARGIN, freeHeight / 2)
+        val top = if (floatAtTop) minOf(margin, freeHeight / 2) else freeHeight - minOf(margin, freeHeight / 2)
         return sized.copy(left = left, top = top)
     }
 
@@ -266,8 +307,8 @@ internal class MiniBrowserLayout(private val v12: Boolean = false) {
         val minWidth = minOf(MIN_WIDTH, viewport.width)
         val minHeight = minOf(MIN_HEIGHT, viewport.height)
         return constrainPosition(MiniBounds(left, top,
-            width.coerceIn(minWidth, maxOf(minWidth, viewport.width - MARGIN * 2)),
-            height.coerceIn(minHeight, maxOf(minHeight, viewport.height - MARGIN * 2))))
+            width.coerceIn(minWidth, maxOf(minWidth, viewport.width - margin * 2)),
+            height.coerceIn(minHeight, maxOf(minHeight, viewport.height - margin * 2))))
     }
 
     private fun constrainPosition(bounds: MiniBounds): MiniBounds = bounds.copy(

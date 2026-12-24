@@ -13,8 +13,11 @@ import android.media.MediaMetadata
 import android.media.session.MediaSession as AndroidMediaSession
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.pagetools.NarrationCommands
 import org.lemma.browser.shell.pagetools.NarrationNotification
 import org.mozilla.geckoview.GeckoSession
@@ -143,12 +146,33 @@ open class MediaPlaybackService : Service() {
         private val sessions = MediaPlaybackSessions<Any>()
         private val current get() = sessions.current
         private var instance: MediaPlaybackService? = null
+        // A start may arrive after publish but before Android creates the service.
+        // Retain only the Personal application context, never a tab or its activity.
+        private var personalApp: Context? = null
+
+        @JvmStatic
+        fun studyStarted() {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                Handler(Looper.getMainLooper()).post { studyStarted() }
+                return
+            }
+            val app = personalApp ?: return
+            val settings = BrowserChromePreferences(app)
+            sessions.studyStarted(settings.lineLook, settings.quietWhenStudying) { engine ->
+                when (engine) {
+                    is MediaSession -> engine.pause()
+                    is NarrationCommands -> engine.pause()
+                    else -> Unit
+                }
+            }
+        }
 
         internal fun publish(context: Context, playback: Playback<MediaSession>) =
             publish(context, playback, MediaPlaybackService::class.java)
 
         private fun publish(context: Context, playback: Playback<Any>, component: Class<out MediaPlaybackService>) {
-            sessions.play(playback)
+            if (component === MediaPlaybackService::class.java) personalApp = context.applicationContext
+            sessions.play(playback, privateProfile = component === PrivateMediaPlaybackService::class.java)
             val service = instance
             if (service != null) {
                 service.refresh()
@@ -177,6 +201,7 @@ open class MediaPlaybackService : Service() {
             if (engine is MediaSession) BrowserPictureInPicture.mediaWithdrawn(engine)
             val previous = current
             sessions.remove(engine)
+            if (current == null) personalApp = null
             if (previous == current) return
             if (current == null) instance?.stopNotification() else instance?.refresh()
         }
@@ -208,11 +233,13 @@ internal data class Playback<out Engine : Any>(val engine: Engine, val title: St
 /** Prefer the most recently started playing tab. Paused tabs remain available for resume. */
 internal class MediaPlaybackSessions<Engine : Any> {
     private val sessions = LinkedHashMap<Engine, Playback<Engine>>()
+    private val privatePlayers = HashSet<Engine>()
 
     val current: Playback<Engine>?
         get() = sessions.values.lastOrNull { it.playing } ?: sessions.values.lastOrNull()
 
-    fun play(playback: Playback<Engine>) {
+    @JvmOverloads fun play(playback: Playback<Engine>, privateProfile: Boolean = false) {
+        if (privateProfile) privatePlayers.add(playback.engine) else privatePlayers.remove(playback.engine)
         sessions.remove(playback.engine)
         sessions[playback.engine] = playback
     }
@@ -221,7 +248,19 @@ internal class MediaPlaybackSessions<Engine : Any> {
         sessions.replace(playback.engine, playback)
     }
 
+    /** Engine callbacks can update or withdraw a session synchronously. Do not pause
+     * a replacement, bring anything forward, or turn an already paused tab back on. */
+    fun studyStarted(line: Boolean, quiet: Boolean, pause: (Engine) -> Unit) {
+        if (!line || !quiet) return
+        for (entry in sessions.values.toList()) {
+            if (entry.playing && entry.engine !in privatePlayers && sessions[entry.engine] === entry) {
+                runCatching { pause(entry.engine) }
+            }
+        }
+    }
+
     fun remove(engine: Engine) {
+        privatePlayers.remove(engine)
         sessions.remove(engine)
     }
 }

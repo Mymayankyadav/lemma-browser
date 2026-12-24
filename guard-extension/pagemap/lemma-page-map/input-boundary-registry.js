@@ -8,8 +8,9 @@ function installInputBoundaryRegistry(api) {
     return tabs.get(id);
   }
 
-  function notify(frame, blocked, token) {
-    try { frame.port.postMessage({ blocked, token }); } catch { /* Unacknowledged frames keep the lease closed. */ }
+  function notify(frame, blocked, token, blockKeys = false) {
+    try { frame.port.postMessage({ blocked, token, ...(blockKeys ? { blockKeys: true } : {}) }); }
+    catch { /* Unacknowledged frames keep the lease closed. */ }
   }
 
   function release(tab, state, token) {
@@ -45,16 +46,18 @@ function installInputBoundaryRegistry(api) {
       if (!lease && !state.frames.size) tabs.delete(tab);
     });
     // A new document starts locked. It cannot inherit a departing frame's grant.
-    notify(frame, Boolean(state.lease), null);
+    notify(frame, Boolean(state.lease), null, state.lease?.keys);
   });
 
   api.runtime.onMessage.addListener((message, sender) => {
     if (message?.type === 'lemma-bind-native-editor') {
       const tab = sender.tab?.id;
-      if (sender.id !== api.runtime.id || sender.frameId !== 0 || !Number.isInteger(tab) || tab < 0) {
+      // B48 Part E: a frame binds only itself, by the frame id the browser reports for its sender.
+      if (sender.id !== api.runtime.id || !Number.isInteger(sender.frameId) || sender.frameId < 0 ||
+          !Number.isInteger(tab) || tab < 0) {
         return Promise.resolve(false);
       }
-      return api.lemmaNativeEditor?.bind(tab).catch(() => false) ?? Promise.resolve(false);
+      return api.lemmaNativeEditor?.bind(tab, sender.frameId).catch(() => false) ?? Promise.resolve(false);
     }
     if (!['lemma-input-fence', 'lemma-input-release'].includes(message?.type)) return undefined;
     const tab = sender.tab?.id;
@@ -68,7 +71,15 @@ function installInputBoundaryRegistry(api) {
     }
     const state = tabState(tab);
     const route = message.frames;
-    if (state.lease || !Array.isArray(route) || route.some(id => !state.frames.get(id)?.relay)) {
+    // B48 Part E: `own` names a cross-origin frame that judges its own events. It needs no relay into the top
+    // document, but it must be one registered frame, alone, and it must be that frame (not the top) that is unlocked.
+    const own = message.own === true;
+    if (own && (!Array.isArray(route) || route.length !== 1 || !Number.isInteger(route[0]) || route[0] <= 0 ||
+        state.lease || !state.frames.has(route[0]))) {
+      if (!state.lease && !state.frames.size) tabs.delete(tab);
+      return Promise.resolve(false);
+    }
+    if (state.lease || !Array.isArray(route) || !own && route.some(id => !state.frames.get(id)?.relay)) {
       if (!state.lease && !state.frames.size) tabs.delete(tab);
       return Promise.resolve(false);
     }
@@ -77,8 +88,9 @@ function installInputBoundaryRegistry(api) {
       const destination = state.frames.get(route.at(-1));
       const pending = new Set(state.frames.values());
       const timeout = setTimeout(() => release(tab, state, token), 6_000);
-      state.lease = { token, destination, pending, resolve, timeout };
-      for (const frame of pending) notify(frame, frame !== destination, token);
+      const keys = own && message.keys === true;
+      state.lease = { token, destination, pending, resolve, timeout, keys };
+      for (const frame of pending) notify(frame, frame !== destination, token, keys && frame !== destination);
       if (!pending.size) resolve(true);
     });
   });

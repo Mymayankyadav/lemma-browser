@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="line_draw_pen">Pen</string>
+    <string name="line_draw_red">Red ink</string>
+    <string name="line_draw_sea">Sea ink</string>
+    <string name="line_draw_white">White ink</string>
+    <string name="line_draw_leave">Leave it</string>
+</resources>

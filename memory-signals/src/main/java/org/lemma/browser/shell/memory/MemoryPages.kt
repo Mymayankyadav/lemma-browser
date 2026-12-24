@@ -2,6 +2,9 @@
 package org.lemma.browser.shell.memory
 
 import android.app.Activity
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.library.libraryLook
+import org.lemma.browser.shell.library.libraryInput
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -57,6 +60,7 @@ internal class MemoryPages(
     }
 
     private inner class Session(private val colors: LemmaColors) {
+        private val line = org.lemma.browser.shell.omnibox.BrowserChromePreferences(activity).lineLook
         private val undo = BrowserUndoSnackbar(activity)
         private val root: BrowserContentOverlay = BrowserContentOverlay(activity,
             onBack = { if (onInbox) dismiss() else if (!busy) showInbox() },
@@ -80,8 +84,8 @@ internal class MemoryPages(
         private val wide = V12Sheet.wide(activity)
         private var resultNotice: Int? = null
         private val barTitle = TextView(activity).apply {
-            v12Text(palette.text, if (wide) 20f else 17f, 600)
-            maxLines = 1
+            if (line) lineAppearance(LineTypes.page) else v12Text(palette.text, if (wide) 20f else 17f, 600)
+            maxLines = if (line) 3 else 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
         }
@@ -115,14 +119,26 @@ internal class MemoryPages(
                 if (session === this) session = null
                 return
             }
-            if (v12) {
+            if (line) {
+                root.setBackgroundColor(LineFill.ground.of(activity))
+                content.setPadding(dp(20), dp(10), dp(20), dp(80))
+            } else if (v12) {
                 root.setBackgroundColor(palette.page)
                 val inset = dp(if (wide) 32 else 16)
                 content.setPadding(inset, inset, inset, dp(80))
             }
             if (v12) root.addView(stack().apply {
-                addView(v12Bar(), LinearLayout.LayoutParams(MATCH, WRAP))
-                addView(v12Hairline(activity, palette), LinearLayout.LayoutParams(MATCH, maxOf(1, dp(1))))
+                if (line) {
+                    addView(row().apply {
+                        setPaddingRelative(dp(8), 0, dp(20), 0)
+                        addView(activity.lineIconButton(activity.getText(R.string.memory_close),
+                            CoreR.drawable.line_icon_back) { if (onInbox) dismiss() else if (!busy) showInbox() })
+                        addView(barTitle, LinearLayout.LayoutParams(0, WRAP, 1f))
+                    }, LinearLayout.LayoutParams(MATCH, WRAP))
+                } else {
+                    addView(v12Bar(), LinearLayout.LayoutParams(MATCH, WRAP))
+                    addView(v12Hairline(activity, palette), LinearLayout.LayoutParams(MATCH, maxOf(1, dp(1))))
+                }
                 addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
             }, FrameLayout.LayoutParams(MATCH, MATCH))
             else root.addView(scroll, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -136,14 +152,81 @@ internal class MemoryPages(
             onInbox = true
             busy = true
             val request = ++revision
+            if (line) {
+                content.removeAllViews()
+                barTitle.setText(R.string.line_notes_page)
+                content.place(LineStates.waiting(activity, activity.getText(R.string.library_loading)))
+            }
             BrowserMemoryRuntime.run(inbox::state) { result ->
                 if (session !== this || !root.isShowing || request != revision) return@run
                 busy = false
-                result.fold(::renderInbox) { showError() }
+                result.fold(::renderInbox) {
+                    if (line) {
+                        content.removeAllViews()
+                        content.place(LineStates.state(activity, activity.getText(R.string.line_list_bad),
+                            activity.getText(R.string.memory_unavailable),
+                            LineButtons.button(activity, activity.getText(R.string.line_list_retry), onTap = ::showInbox),
+                            CoreR.drawable.line_sign_failed, failed = true))
+                    } else showError()
+                }
             }
         }
 
+        private fun renderLineInbox(state: MemoryInboxState) {
+            page(R.string.line_notes_page, activity.getString(R.string.memory_intro))
+            content.place(button(R.string.memory_categories) { categories(state.categories) }, 12, WRAP)
+            for (draft in state.visibleDrafts) {
+                val prompt = stack().apply {
+                    background = activity.lineShape(LineFill.tint, 20)
+                    boxPadding(16, 14)
+                    place(activity.lineWords(activity.getText(R.string.line_notes_keep), LineTypes.section))
+                    place(activity.lineWords(draft.text, LineTypes.read), 8)
+                    place(activity.lineWords(sourceLine(state.origins[draft.id]) ?: label(draft.category), LineTypes.second, LineWords.quiet), 4)
+                    place(LineRows.row(activity, activity.getText(R.string.memory_review_suggestion),
+                        activity.getText(R.string.memory_reason), onTap = { if (!busy) detail(draft, false) }))
+                    val keep = LineButtons.button(activity, activity.getText(R.string.line_notes_accept)) {
+                        if (!busy) change { inbox.keepForUndo(draft.id, draft.text) }
+                    }
+                    val no = LineButtons.button(activity, activity.getText(R.string.line_notes_reject),
+                        LineButtons.Style.SECOND) { if (!busy) change { inbox.rejectForUndo(draft.id) } }
+                    place(LineButtons.pair(activity, keep, no), 10)
+                }
+                content.place(prompt, 12)
+            }
+            if (state.kept.isNotEmpty()) {
+                content.place(section(R.string.memory_saved_memories), 20)
+                for (memory in state.kept.asReversed()) {
+                    val remove = activity.lineIconButton(activity.getString(R.string.line_notes_remove) + " " + memory.text,
+                        CoreR.drawable.line_icon_trash) { if (!busy) change { inbox.removeForUndo(memory.id) } }
+                    content.place(LineRows.row(activity, memory.text, sourceLine(state.origins[memory.id]) ?: label(memory.category), end = remove,
+                        style = LineRows.Style.LIST, onTap = { if (!busy) detail(memory, true) }))
+                }
+            } else if (state.visibleDrafts.isEmpty()) {
+                content.place(LineStates.state(activity, activity.getText(R.string.line_notes_empty),
+                    activity.getText(R.string.memory_empty)), 16)
+            }
+            content.place(LineRows.row(activity, activity.getText(R.string.memory_private_notice),
+                icon = CoreR.drawable.line_icon_eyeoff, tint = LineWords.quiet), 16)
+        }
+
+        private fun sourceLine(origin: MemoryOrigin?): String? {
+            if (origin == null || !origin.hasSource) return null
+            val today = java.time.LocalDate.now()
+            val first = java.time.Instant.ofEpochMilli(origin.visits.minOfOrNull { it.at } ?: origin.recordedAt)
+                .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            val age = when {
+                first == today -> activity.getString(R.string.line_note_today)
+                first >= today.minusDays(6) && first <= today -> activity.getString(R.string.line_note_week)
+                first.year == today.year && first.month == today.month -> activity.getString(R.string.line_note_month)
+                else -> java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM).format(first)
+            }
+            return if (origin.pageCount == 1) {
+                activity.getString(R.string.line_note_one_source, origin.title?.takeIf(String::isNotBlank) ?: origin.address.orEmpty(), age)
+            } else activity.resources.getQuantityString(R.plurals.line_note_sources, origin.pageCount, origin.pageCount, age)
+        }
+
         private fun renderInbox(state: MemoryInboxState) {
+            if (line) return renderLineInbox(state)
             page(R.string.memory_browsing, activity.getString(R.string.memory_intro))
             val categoryButton = button(R.string.memory_categories) { categories(state.categories) }
             if (v12) categoryButton.addGlyph(V12Icon.FILTER)
@@ -243,6 +326,7 @@ internal class MemoryPages(
                     boxPadding(12, 12)
                     background = if (v12) shape(palette.surface.toLong(), 8, palette.muted.toLong())
                     else shape(colors.surfaceRaised, 10, colors.textTertiary)
+                    if (line) libraryInput()
                     details.place(this, 4)
                 }
             }
@@ -493,7 +577,8 @@ internal class MemoryPages(
         private fun row() = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
 
         private fun card() = stack().apply {
-            background = if (v12) shape(palette.surface.toLong(), 16, palette.border.toLong())
+            background = if (line) activity.lineShape(LineFill.tint, 20)
+            else if (v12) shape(palette.surface.toLong(), 16, palette.border.toLong())
             else shape(colors.surfaceRaised, 16, colors.borderSubtle)
         }
 
@@ -511,7 +596,9 @@ internal class MemoryPages(
             textSize = size
             typeface = resources.getFont(if (strong) CoreR.font.lemma_drive_body_semibold else CoreR.font.lemma_drive_body_regular)
             setTextColor(ink.toInt())
-            if (v12) v12Text(ink.toInt(), size, if (strong) 600 else 400)
+            if (line) lineAppearance(if (strong) LineTypes.row else LineTypes.second,
+                if (strong || ink == colors.textPrimary) LineWords.words else LineWords.quiet)
+            else if (v12) v12Text(ink.toInt(), size, if (strong) 600 else 400)
         }
 
         private fun categoryIcon(category: MemoryCategory): TextView {
@@ -556,7 +643,7 @@ internal class MemoryPages(
             background = ripple(fill, 12)
             boxPadding(16, 8)
             setTextColor((if (primary) colors.textOnAction else colors.textPrimary).toInt())
-            if (v12) {
+            if (line) libraryLook(primary) else if (v12) {
                 val face = when {
                     primary -> shape(palette.accent.toLong(), 8)
                     plain -> null

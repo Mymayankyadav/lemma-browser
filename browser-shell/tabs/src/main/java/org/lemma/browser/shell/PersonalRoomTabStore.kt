@@ -8,6 +8,8 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import org.lemma.browser.shell.tabs.TabDatabase
+import org.lemma.browser.shell.profiles.PersonalProfileRecords
+import org.lemma.browser.shell.profiles.decodePersonalProfile
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -18,21 +20,26 @@ internal fun PersonalTabStore.Companion.personal(context: Context, startPage: St
     val app = context.applicationContext
     val file = File(app.noBackupFilesDir, LEGACY_FILE_NAME)
     val database = File(app.noBackupFilesDir, TabDatabase.FILE_NAME)
-    return PersonalTabStore(file, startPage, PersonalRoomTabStore(app, database, PersonalTabStore(file, startPage)))
+    val identities = PersonalProfileRecords(app)
+    val restoreIdentity: (PersonalSwitchRecovery) -> Unit = { recovery ->
+        identities.write(recovery.tab.id, checkNotNull(decodePersonalProfile(recovery.profileRecord)))
+    }
+    val legacy = PersonalTabStore(file, startPage, restoreSwitchProfile = restoreIdentity)
+    return PersonalTabStore(file, startPage, PersonalRoomTabStore(app, database, legacy), restoreIdentity)
 }
 
-private class PersonalRoomTabStore(
+internal class PersonalRoomTabStore(
     private val app: Context,
     private val file: File,
     private val legacy: PersonalTabStore,
 ) : PersonalTabStore.Persistence {
     private var room: TabDatabase? = null
 
-    private fun database(): TabDatabase = room ?: run {
+    fun database(): TabDatabase = room ?: run {
         if (!file.exists()) legacy.load()?.let(::seedVersionOne)
         // ManualTabs publishes a change once this bounded local transaction commits, as in the B7 store.
         Room.databaseBuilder(app, TabDatabase::class.java, file.absolutePath)
-            .addMigrations(TabDatabase.MIGRATION_1_2)
+            .addMigrations(TabDatabase.MIGRATION_1_2, TabDatabase.MIGRATION_2_3, TabDatabase.MIGRATION_3_4)
             .allowMainThreadQueries()
             .build().also { room = it }
     }
@@ -67,43 +74,85 @@ private class PersonalRoomTabStore(
     override fun load(): TabSnapshot? = transaction {
         val dao = snapshot()
         val status = dao.status() ?: return@transaction null
-        val groups = dao.groups().map { TabGroup(it.id, it.name, colour(it.colour), it.badge, it.collapsed) }
+        val parked = mutableListOf<StoredAway<ManualTab>>()
+        val parkedGroups = mutableListOf<StoredAway<TabGroup>>()
+        val groups = dao.groups().mapIndexedNotNull { position, row ->
+            val group = TabGroup(row.id, row.name, colour(row.colour), row.badge, row.collapsed, row.madeAt, row.fromTrail)
+            val at = row.putAwayAt
+            if (at == null) group else {
+                parkedGroups.add(StoredAway(group, position, at))
+                null
+            }
+        }
         val details = dao.details().associateBy { it.id }
-        val tabs = dao.tabs().map { tab ->
+        val tabs = dao.tabs().mapIndexedNotNull { position, tab ->
             val detail = details[tab.id]
-            ManualTab(tab.id, tab.address, detail?.title.orEmpty(), detail?.lastTouchedAt ?: 0L,
+            val page = ManualTab(tab.id, tab.address, detail?.title.orEmpty(), detail?.lastTouchedAt ?: 0L,
                 detail?.pinned ?: false, detail?.groupId)
+            val at = detail?.putAwayAt
+            if (at == null) page else {
+                parked.add(StoredAway(page, position, at))
+                null
+            }
         }
         if (tabs.isEmpty()) throw IOException("The personal tab snapshot has no open tabs")
         val selected = status.selected.takeIf { id -> tabs.any { it.id == id } } ?: tabs.first().id
-        TabSnapshot(status.revision, tabs, selected, groups, dao.recent().mapNotNull { readRecent(it) })
+        val recent = dao.recent()
+        val pending = recent.filter { it.id.startsWith(PERSONAL_SWITCH_ROW_PREFIX) }
+        if (pending.size > 1) throw IOException("Ambiguous Personal switch recovery")
+        val recovery = pending.singleOrNull()?.let { row ->
+            readPersonalSwitchRecovery(row.payload).also {
+                if (row.id != PERSONAL_SWITCH_ROW_PREFIX + it.admissionId) {
+                    throw IOException("Mismatched Personal switch recovery")
+                }
+            }
+        }
+        TabSnapshot(status.revision, tabs, selected, groups,
+            recent.filterNot { it.id.startsWith(PERSONAL_SWITCH_ROW_PREFIX) }.mapNotNull { readRecent(it) }, recovery, parked, parkedGroups)
     }
 
     override fun save(previous: TabSnapshot, next: TabSnapshot) = transaction {
         val dao = snapshot()
         if ((dao.status()?.revision ?: 0L) != previous.revision) throw IOException("Stale personal tab snapshot")
-        val before = if (previous.revision == 0L) emptyList() else previous.tabs
-        if (before.map { it.id to it.address } != next.tabs.map { it.id to it.address }) {
+        val before = if (previous.revision == 0L) emptyList() else previous.allPages()
+        val pages = next.allPages()
+        val oldParked = previous.parked.associate { it.value.id to it.putAwayAt }
+        val parked = next.parked.associate { it.value.id to it.putAwayAt }
+        if (before.map { it.id to it.address } != pages.map { it.id to it.address }) {
             dao.clearTabs()
-            dao.putTabs(next.tabs.mapIndexed { position, tab -> TabDatabase.OpenTab(tab.id, tab.address, position) })
+            dao.putTabs(pages.mapIndexed { position, tab -> TabDatabase.OpenTab(tab.id, tab.address, position) })
         }
-        val nextIds = next.tabs.mapTo(mutableSetOf(), ManualTab::id)
+        val nextIds = pages.mapTo(mutableSetOf(), ManualTab::id)
         val removed = before.map(ManualTab::id).filterNot(nextIds::contains)
         if (removed.isNotEmpty()) dao.removeDetails(removed)
         val oldDetails = before.associate { it.id to it.copy(address = null) }
-        val modified = next.tabs.filter { it.copy(address = null) != oldDetails[it.id] }
-        dao.putDetails(modified.map { TabDatabase.Details(it.id, it.title, it.lastTouchedAt, it.pinned, it.groupId) })
-        if (previous.groups != next.groups) {
-            dao.clearGroups()
-            dao.putGroups(next.groups.mapIndexed { position, group ->
-                TabDatabase.Group(group.id, group.name, group.colour.name, group.badge, group.collapsed, position)
-            })
+        val modified = pages.filter {
+            it.copy(address = null) != oldDetails[it.id] || oldParked[it.id] != parked[it.id]
         }
-        if (previous.recentlyClosed != next.recentlyClosed) {
-            dao.clearRecent()
-            dao.putRecent(next.recentlyClosed.mapIndexed { position, closed ->
-                TabDatabase.Recent(closed.id, position, writeRecent(closed))
+        dao.putDetails(modified.map { TabDatabase.Details(it.id, it.title, it.lastTouchedAt, it.pinned, it.groupId, parked[it.id]) })
+        if (previous.groups != next.groups || previous.parkedGroups != next.parkedGroups) {
+            val hidden = next.parkedGroups.associate { it.value.id to it.putAwayAt }
+            dao.clearGroups()
+            dao.putGroups(next.allGroups().mapIndexed { position, group ->
+                TabDatabase.Group(group.id, group.name, group.colour.name, group.badge, group.collapsed, position,
+                    hidden[group.id], group.madeAt, group.fromTrail)
             })
+            // Groups are rewritten on every edit. Prune only once the final membership is durable.
+            dao.removeSchedules()
+            dao.removeFindings()
+        }
+        if (previous.recentlyClosed != next.recentlyClosed || previous.switchRecovery != next.switchRecovery) {
+            dao.clearRecent()
+            val rows = next.recentlyClosed.mapIndexed { position, closed ->
+                TabDatabase.Recent(closed.id, position, writeRecent(closed))
+            }.toMutableList()
+            // A tagged payload in the existing table keeps removal and its recovery
+            // atomic. It is excluded from Recently closed and never creates Undo.
+            next.switchRecovery?.let { recovery ->
+                rows.add(TabDatabase.Recent(PERSONAL_SWITCH_ROW_PREFIX + recovery.admissionId,
+                    Int.MAX_VALUE, writePersonalSwitchRecovery(recovery)))
+            }
+            dao.putRecent(rows)
         }
         dao.putStatus(TabDatabase.Status(1, next.revision, checkNotNull(next.selected)))
     }
@@ -125,6 +174,7 @@ private fun colour(raw: String): TabGroupColour = TabGroupColour.entries.firstOr
     ?: TabGroupColour.GREY
 
 private fun writeRecent(closed: ClosedTabs): String = JSONObject().apply {
+    put("closedAt", closed.closedAt)
     put("selected", closed.selected)
     put("replacementId", closed.replacementId)
     put("isGroup", closed.isGroup)
@@ -146,6 +196,8 @@ private fun writeRecent(closed: ClosedTabs): String = JSONObject().apply {
             put("colour", group.colour.name)
             put("badge", group.badge)
             put("collapsed", group.collapsed)
+            put("madeAt", group.madeAt)
+            put("fromTrail", group.fromTrail)
             put("position", closed.groupPositions.getOrNull(index) ?: Int.MAX_VALUE)
         }
     }))
@@ -163,11 +215,13 @@ private fun readRecent(row: TabDatabase.Recent): ClosedTabs? = try {
         },
         groups.map { group ->
             TabGroup(group.getString("id"), group.getString("name"), colour(group.getString("colour")),
-                group.optionalString("badge"), group.getBoolean("collapsed"))
+                group.optionalString("badge"), group.getBoolean("collapsed"),
+                group.optLong("madeAt").takeUnless { group.isNull("madeAt") }, group.optBoolean("fromTrail"))
         },
         tabs.map { it.getInt("position") }, data.optionalString("selected"), data.optionalString("replacementId"),
         data.getBoolean("isGroup"),
         groups.map { it.optInt("position", Int.MAX_VALUE) },
+        data.optLong("closedAt").takeUnless { data.isNull("closedAt") },
     )
 } catch (_: JSONException) {
     null

@@ -7,6 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.lemma.browser.agent.CompanionOutline
+import org.lemma.browser.approvals.look.Assistant
 import org.lemma.browser.rules.RuleDefaults
 import org.lemma.browser.rules.RuleEngine
 import java.time.Instant
@@ -128,6 +129,29 @@ class CompanionStateTest {
         assertEquals(CompanionChip.SELECTION, defaultChip(CompanionDefault.SELECTION, true))
         assertEquals(CompanionChip.VISIBLE_TEXT, defaultChip(CompanionDefault.VISIBLE_TEXT, false))
         assertEquals(CompanionChip.WHOLE_PAGE, defaultChip(CompanionDefault.PAGE_MAP, true))
+    }
+
+    @Test fun callsFollowPersonalGroupsButOnlyTheOriginalCodeGrantsAWatch() {
+        val first = CompanionPresenceState().apply { confirmed(attachment, now) }
+        val second = CompanionPresenceState()
+        val call = UUID.randomUUID()
+        for (who in Assistant.entries) {
+            val joined = CompanionCallStatus(CompanionCallPhase.JOINED, call, who, selected = true)
+            for (group in listOf(first, second)) {
+                val display = joined.presence(group.current(now))
+                assertEquals(CompanionPresence.Joined(who), display)
+                assertEquals(who, lineRecipient(display, now, true, true, true))
+                assertNull(lineRecipient(display, now, false, true, true))
+                assertNull(lineRecipient(display, now, true, false, true))
+                assertNull(lineRecipient(display, now, true, true, false))
+            }
+        }
+        assertEquals(CompanionPresence.Listening(attachment), first.current(now))
+        assertEquals(CompanionPresence.HandOff, second.current(now))
+        for (phase in listOf(CompanionCallPhase.WAITING, CompanionCallPhase.NOBODY, CompanionCallPhase.LEFT)) {
+            val display = CompanionCallStatus(phase, call).presence(first.current(now))
+            assertNull(lineRecipient(display, now, true, true, true))
+        }
     }
 
     @Test fun attachmentTruthExpiryAndRevocation() {

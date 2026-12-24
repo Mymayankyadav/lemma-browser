@@ -10,15 +10,42 @@ const native = browser.runtime.connectNative("lemmaReaderView");
 const article = document.getElementById("article");
 let articleText = "";
 let retired = false;
+let leftPattern = "";
+let totalWords = null;
+let seen = 0;
+
+// This isolated view can be read without a history record. Keep its estimate in this document only.
+function readerMinutes() {
+  if (retired || !leftPattern || !articleText) return;
+  const site = document.getElementById("reader-site");
+  if (!site) return;
+  totalWords ??= (articleText.match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}'’]*/gu) || []).length;
+  const root = document.scrollingElement || document.documentElement;
+  const reached = Math.floor((root.scrollTop + root.clientHeight) * 100 / Math.max(1, root.scrollHeight));
+  if (!Number.isFinite(reached)) return;
+  seen = Math.max(seen, Math.min(100, reached));
+  const minutes = Math.max(1, Math.ceil(totalWords * (100 - seen) / 20000));
+  const left = totalWords < 150 || seen >= 90 ? "" : leftPattern.replace("%1$d", minutes.toLocaleString());
+  const text = site.dataset.host + (left ? " · " + left : "");
+  if (site.textContent !== text) site.textContent = text;
+}
+
+function retireMinutes() {
+  leftPattern = "";
+  globalThis.window?.removeEventListener("scroll", readerMinutes);
+  globalThis.window?.removeEventListener("resize", readerMinutes);
+}
+
 
 function disconnect() {
   if (retired) return;
   retired = true;
+  retireMinutes();
   native.disconnect();
 }
 
 globalThis.window?.addEventListener("pagehide", disconnect);
-native.onDisconnect?.addListener(() => { retired = true; });
+native.onDisconnect?.addListener(() => { retired = true; retireMinutes(); });
 
 const excluded = new Set([
   "form", "input", "button", "select", "option", "textarea", "output", "datalist",
@@ -91,6 +118,7 @@ async function render() {
     document.documentElement.dir = result.dir === "rtl" ? "rtl" : "auto";
     document.getElementById("title").textContent = (result.title || "").slice(0, 300);
     article.textContent = articleText;
+    readerMinutes();
     native.postMessage({ type: "article", title: result.title?.slice(0, 300), text: articleText, language });
   } catch (_failure) {
     if (!retired) native.postMessage({ type: "unavailable" });
@@ -115,9 +143,29 @@ native.onMessage.addListener(message => {
   if (message.action === "close-port") return disconnect();
   const settings = document.documentElement.dataset;
   if (message.type === "style") {
+    if (message.line === true) {
+      settings.line = message.night === true ? "night" : "day";
+      if (!document.getElementById("reader-site")) {
+        const site = document.createElement("div");
+        site.id = "reader-site";
+        try { site.textContent = new URL(sourceUrl).hostname; } catch { return; }
+        site.dataset.host = site.textContent;
+        article.before(site);
+      }
+    } else {
+      retireMinutes();
+      document.getElementById("reader-site")?.remove();
+      delete settings.line;
+    }
     settings.theme = message.theme;
     settings.size = message.size;
     settings.spacing = message.spacing;
+    if (message.line === true && typeof message.left === "string") {
+      leftPattern = message.left;
+      window.addEventListener("scroll", readerMinutes, { passive: true });
+      window.addEventListener("resize", readerMinutes);
+      readerMinutes();
+    }
   } else if (message.type === "highlight") {
     highlight(message.start, message.end);
   }

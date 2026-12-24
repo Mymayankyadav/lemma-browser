@@ -70,7 +70,7 @@
         }
         return;
       }
-      if (!/^b36-(?:list|check|moment|resume|captions|download|site-download|resource-ack|resource-cancel|resource-redirect|release)$/.test(operation)) return;
+      if (!/^b36-(?:list|size|check|moment|resume|captions|caption-seek|download|site-download|resource-ack|resource-wait|resource-cancel|resource-redirect|release)$/.test(operation)) return;
       if (operation === 'b36-release') revision++;
       const atRequest = revision;
       if (typeof globalThis.lemmaOwnerMediaCommand !== 'function') {

@@ -48,6 +48,8 @@ internal class DrawOverlay(
     private val retry: () -> Unit = {},
 ) : FrameLayout(context), AutoCloseable {
     private val v12 = BrowserChromePreferences(context).v12Look
+    private val line = BrowserChromePreferences(context).lineLook
+    private var lineTools: LineDrawTools? = null
     private val palette = V12Tokens.palette(context)
     private val gate = DrawAskGate()
     private var inkBox: PageBox? = null
@@ -76,7 +78,7 @@ internal class DrawOverlay(
     private val history = DrawingHistory()
     private val density = resources.displayMetrics.density
     private val penColors = listOf(0xffa8476d.toInt(), 0xff007e73.toInt(), 0xff292829.toInt())
-    private var color = penColors.first()
+    private var color = if (line) LineDrawTools.palette.first() else penColors.first()
     private var tool = DrawingTool.PEN
     private var frame: RedactedDrawingFrame? = null
     private var gesture: MotionEvent? = null
@@ -132,44 +134,53 @@ internal class DrawOverlay(
     init {
         id = R.id.b35_drawing_overlay
         addView(pad, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        val tools = LinearLayout(context)
-        selector(tools, R.string.b35_pen_rose, DrawingTool.PEN, penColors[0])
-        selector(tools, R.string.b35_pen_teal, DrawingTool.PEN, penColors[1])
-        selector(tools, R.string.b35_pen_ink, DrawingTool.PEN, penColors[2])
-        selector(tools, R.string.b35_highlighter, DrawingTool.HIGHLIGHTER)
-        selector(tools, R.string.b35_box, DrawingTool.BOX)
-        selector(tools, R.string.b35_arrow, DrawingTool.ARROW)
-        selector(tools, R.string.b35_text, DrawingTool.TEXT)
-        selector(tools, R.string.b35_eraser, DrawingTool.ERASER)
-        tools.addView(undoButton)
         val cancelButton = action(R.string.b35_cancel, cancel).apply { id = R.id.b45_draw_cancel }
-        val scrollTools = HorizontalScrollView(context).apply {
-            isFillViewport = false
-            isHorizontalScrollBarEnabled = false
-            addView(tools)
-        }
-        val strip = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(if (v12) palette.surface else marksColors(context).surfaceRaised.toInt())
-            addView(scrollTools, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            val actions = LinearLayout(context).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                addView(status, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-                addView(retryButton)
-                addView(cancelButton)
-                addView(askButton)
+        if (line) {
+            val strip = LineDrawTools(context, status, retryButton, cancelButton, askButton,
+                undo = { history.undo(); redraw() },
+                choose = { tool = it; redraw() },
+                ink = { color = it; redraw() })
+            lineTools = strip
+            addView(strip, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
+        } else {
+            val tools = LinearLayout(context)
+            selector(tools, R.string.b35_pen_rose, DrawingTool.PEN, penColors[0])
+            selector(tools, R.string.b35_pen_teal, DrawingTool.PEN, penColors[1])
+            selector(tools, R.string.b35_pen_ink, DrawingTool.PEN, penColors[2])
+            selector(tools, R.string.b35_highlighter, DrawingTool.HIGHLIGHTER)
+            selector(tools, R.string.b35_box, DrawingTool.BOX)
+            selector(tools, R.string.b35_arrow, DrawingTool.ARROW)
+            selector(tools, R.string.b35_text, DrawingTool.TEXT)
+            selector(tools, R.string.b35_eraser, DrawingTool.ERASER)
+            tools.addView(undoButton)
+            val scrollTools = HorizontalScrollView(context).apply {
+                isFillViewport = false
+                isHorizontalScrollBarEnabled = false
+                addView(tools)
             }
-            addView(actions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            if (v12) {
-                setPadding(context.v12Px(8), context.v12Px(4), context.v12Px(8), context.v12Px(8))
-                tools.setPadding(0, 0, 0, context.v12Px(4))
-                cancelButton.v12Button(palette, V12ButtonKind.OUTLINED)
-                askButton.v12Button(palette, V12ButtonKind.PRIMARY)
-                (cancelButton.layoutParams as LinearLayout.LayoutParams).marginStart = context.v12Px(8)
-                (askButton.layoutParams as LinearLayout.LayoutParams).marginStart = context.v12Px(8)
+            val strip = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(if (v12) palette.surface else marksColors(context).surfaceRaised.toInt())
+                addView(scrollTools, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                val actions = LinearLayout(context).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(status, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                    addView(retryButton)
+                    addView(cancelButton)
+                    addView(askButton)
+                }
+                addView(actions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                if (v12) {
+                    setPadding(context.v12Px(8), context.v12Px(4), context.v12Px(8), context.v12Px(8))
+                    tools.setPadding(0, 0, 0, context.v12Px(4))
+                    cancelButton.v12Button(palette, V12ButtonKind.OUTLINED)
+                    askButton.v12Button(palette, V12ButtonKind.PRIMARY)
+                    (cancelButton.layoutParams as LinearLayout.LayoutParams).marginStart = context.v12Px(8)
+                    (askButton.layoutParams as LinearLayout.LayoutParams).marginStart = context.v12Px(8)
+                }
             }
+            addView(strip, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP))
         }
-        addView(strip, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP))
         redraw()
     }
 
@@ -249,6 +260,8 @@ internal class DrawOverlay(
 
     private fun redraw() {
         askButton.isEnabled = askEnabled(inkOnPage(), gate.awaiting)
+        lineTools?.select(tool, color)
+        if (line) askButton.alpha = if (askButton.isEnabled) 1f else .55f
         for ((button, choice) in toolButtons) {
             val selected = choice.first == tool && (choice.second == null || choice.second == color)
             button.isSelected = selected
@@ -333,7 +346,9 @@ internal class DrawOverlay(
         if (points.isEmpty() || pad.width <= 0 || tool in setOf(DrawingTool.TEXT, DrawingTool.ERASER)) return null
         val strokeWidth = viewport.width / pad.width * density
         val width = strokeWidth * if (tool == DrawingTool.HIGHLIGHTER) 14 else 3
-        val ink = if (tool == DrawingTool.HIGHLIGHTER) 0x66edc742 else color
+        val ink = if (tool == DrawingTool.HIGHLIGHTER) {
+            if (line) (color and 0xffffff) or 0x66000000 else 0x66edc742
+        } else color
         val path = if (tool == DrawingTool.BOX || tool == DrawingTool.ARROW) listOf(points.first(), points.last()) else points.toList()
         return DrawingStroke(tool, path, width, ink)
     }

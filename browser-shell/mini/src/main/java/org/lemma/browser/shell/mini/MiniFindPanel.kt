@@ -10,6 +10,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import org.lemma.browser.approvals.look.*
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.chrome.v12Text
 import org.mozilla.geckoview.GeckoSession
@@ -34,11 +35,22 @@ internal class MiniFindPanel(
             v12Text(palette.text, 15f)
             setPaddingRelative(context.miniPx(12), 0, context.miniPx(12), 0)
         }
+        if (colors.line) {
+            background = null
+            lineAppearance(LineType(18f, 24f, 600))
+            setHintTextColor(LineWords.quiet.of(context))
+            setPaddingRelative(0, 0, 0, 0)
+        }
     }
     private val result = TextView(context).apply {
         setTextColor(colors.secondary)
         setPadding(context.miniPx(12), 0, context.miniPx(12), 0)
         colors.palette?.let { v12Text(it.muted, 12f) }
+        if (colors.line) {
+            lineAppearance(LineType(17f, 24f))
+            setPadding(0, 0, 0, 0)
+            gravity = Gravity.CENTER_VERTICAL
+        }
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
         visibility = GONE
     }
@@ -47,16 +59,21 @@ internal class MiniFindPanel(
     init {
         orientation = VERTICAL
         colors.palette?.let { setBackgroundColor(it.surface) }
+        if (colors.line) setBackgroundColor(LineFill.marigoldPale.of(context))
         addView(LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(query, LayoutParams(0, context.miniPx(48), 1f).apply { marginStart = context.miniPx(8) })
+            minimumHeight = context.miniPx(if (colors.line) 56 else 48)
+            addView(query, LayoutParams(0, context.miniPx(48), 1f).apply {
+                marginStart = context.miniPx(if (colors.line) 18 else 8)
+            })
+            if (colors.line && !context.lineLarge) addView(result, LayoutParams(LayoutParams.WRAP_CONTENT, context.miniPx(48)))
             addView(miniButton(context, colors, MiniSymbol.UP, R.string.find_previous) {
                 find(null, GeckoSession.FINDER_FIND_BACKWARDS)
             }, buttonSize())
             addView(miniButton(context, colors, MiniSymbol.DOWN, R.string.find_next) { find(null) }, buttonSize())
             addView(miniButton(context, colors, MiniSymbol.CLOSE, R.string.close_find, onClick = dismiss), buttonSize())
         })
-        addView(result)
+        if (!colors.line || context.lineLarge) addView(result)
         query.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = find(text.toString())

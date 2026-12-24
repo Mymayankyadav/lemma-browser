@@ -9,7 +9,17 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.atomic.AtomicBoolean
 
-internal data class ItemElement(val ref: String, val role: String, val name: String, val href: String? = null)
+internal data class ItemElement(val ref: String, val role: String, val name: String, val href: String? = null) {
+    companion object {
+        /**
+         * A result that answers a tap by itself is a `clickable` in the map, named by all its text. [container] still
+         * says which kind of result it is, and [labelled] whether the name is a label of that result.
+         */
+        fun mapped(ref: String, role: String, name: String, href: String?, container: String, labelled: Boolean) =
+            if (container.isEmpty()) ItemElement(ref, role, name, href)
+            else ItemElement(ref, container, if (labelled) name else "", href)
+    }
+}
 
 internal data class ItemSnapshot(
     val documentUrl: URI,

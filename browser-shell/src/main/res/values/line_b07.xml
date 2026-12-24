@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="line_shared_bookmarks" />
+    <string name="line_setup_bring">Bring them in</string>
+    <string name="line_setup_importing">Bringing your stars in…</string>
+    <string name="line_setup_too_large">This file is larger than 20 MB. Choose a smaller bookmarks file.</string>
+    <string name="line_setup_too_many">This file has more than 20,000 stars. Choose a smaller bookmarks file.</string>
+    <plurals name="line_setup_file_stars"><item quantity="one">%d star in this file</item><item quantity="other">%d stars in this file</item></plurals>
+    <plurals name="line_setup_removed"><item quantity="one">Removed %d imported star</item><item quantity="other">Removed %d imported stars</item></plurals>
+    <string name="line_clear_fifteen">15 minutes</string>
+    <string name="line_clear_hour">An hour</string>
+    <string name="line_clear_today">Today</string>
+    <string name="line_clear_week">A week</string>
+    <string name="line_clear_everything">Everything</string>
+    <string name="line_clear_notes">What Lemma remembered from them</string>
+    <string name="line_clear_history">Pages you visited</string>
+    <string name="line_clear_cookies">Cookies</string>
+    <string name="line_clear_copies">Saved copies of pages</string>
+    <string name="line_clear_time">Clear %1$s</string>
+    <string name="line_clear_stays">Passwords, stars and downloads stay. This can’t be undone.</string>
+    <plurals name="line_note_count"><item quantity="one">%d note</item><item quantity="other">%d notes</item></plurals>
+    <string name="line_note_today">today</string>
+    <string name="line_note_week">this week</string>
+    <string name="line_note_month">this month</string>
+    <string name="line_note_one_source">%1$s, %2$s</string>
+    <plurals name="line_note_sources"><item quantity="one">%1$d page %2$s</item><item quantity="other">%1$d pages %2$s</item></plurals>
+    <string name="line_minutes_left">%1$d min left</string>
+    <string name="line_minutes_total">%1$d min</string>
+    <string name="line_monthly_visits">%1$d times in %2$s</string>
+    <string name="line_visit_count">%1$d times</string>
+    <string name="line_read_this_month">%1$d this month</string>
+    <string name="line_read_percent">%1$d%% read</string>
+    <string name="line_unread_total">%1$d, %2$d min</string>
+    <string name="line_page_and_minutes">%1$s, %2$s</string>
+    <string name="line_bookmark_first">Also on the browser’s first page</string>
+    <string name="line_bookmark_full">Your places are full</string>
+    <string name="line_sets_preparing">Sets you’re preparing</string>
+    <string name="line_set_ready">%1$s, %2$d of %3$d ready</string>
+    <string name="line_minutes_count">%1$d minutes</string>
+    <string name="line_read_both">Give it both</string>
+    <string name="line_step_both">Two of these fit your next step</string>
+    <string name="line_step_pair">The tutor can use them for %1$s.</string>
+    <string name="line_give_tutor">Give to the tutor</string>
+    <string name="line_tutor_done">The tutor has it</string>
+    <string name="line_one_minute">1 minute</string>
+    <string name="line_site_read">You’ve read %1$d pages here since %2$s</string>
+    <plurals name="line_site_kept">
+        <item quantity="one">%d thing kept out</item>
+        <item quantity="other">%d things kept out</item>
+    </plurals>
+    <string-array name="line_kept_numbers">
+        <item>Zero</item><item>One</item><item>Two</item><item>Three</item><item>Four</item>
+        <item>Five</item><item>Six</item><item>Seven</item><item>Eight</item><item>Nine</item>
+        <item>Ten</item><item>Eleven</item><item>Twelve</item>
+    </string-array>
+    <plurals name="line_kept_heading">
+        <item quantity="one">%s thing stayed outside</item>
+        <item quantity="other">%s things stayed outside</item>
+    </plurals>
+    <string name="line_site_trackers">Trackers</string>
+    <string name="line_site_follow">They would follow you to other sites</string>
+    <string name="line_site_ads">Adverts</string>
+    <string name="line_site_faster">The page is faster without them</string>
+    <string name="line_site_cookie_question">Cookie question</string>
+    <string name="line_site_needed">Answered “only what is needed”</string>
+    <string name="line_site_week">This week, on all sites</string>
+    <string name="line_site_broken">Does the page look broken?</string>
+    <string name="line_site_allow">Let everything in, only here</string>
+    <string name="line_site_strict">How strict everywhere</string>
+    <string name="line_site_lately">Lately asked for</string>
+    <string name="line_site_and_permission">%1$s, %2$s</string>
+    <string name="line_site_used">Used %s</string>
+    <string name="line_site_used_for">Used %1$s, %2$d min</string>
+    <string name="line_site_said_no">You said no</string>
+    <string name="line_site_morning">Once, this morning</string>
+    <string name="line_site_asked">Asked once in %s</string>
+    <string name="line_setup_steps">Three steps, then every link opens here</string>
+    <string name="line_setup_stars">Bring your stars</string>
+    <plurals name="line_setup_count">
+        <item quantity="one">%d star is here</item>
+        <item quantity="other">%d stars are here</item>
+    </plurals>
+    <string name="line_setup_how">From Chrome or Firefox, share the file called “bookmarks” into Lemma. Nothing is deleted over there.</string>
+    <string name="line_setup_back">You can go back in your phone’s settings any day.</string>
+    <string name="line_site_revoke_all">Take everything back</string>
+    <string name="line_site_ask_again">Sites ask again when they need it</string>
+</resources>

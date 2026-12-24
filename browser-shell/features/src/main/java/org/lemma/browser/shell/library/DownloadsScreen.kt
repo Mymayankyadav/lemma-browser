@@ -42,6 +42,7 @@ internal class DownloadsScreen(
     private val percentage = NumberFormat.getPercentInstance()
 
     override fun shown() {
+        if (line) display(emptyList(), R.string.library_loading)
         if (v12) {
             // B46 (v9-b13-downloads): one chip per category in a scrolling row; the chosen one is accent-soft.
             val row = LinearLayout(ui).apply { setPaddingRelative(ui.dp(12), ui.dp(4), ui.dp(12), 0) }
@@ -120,9 +121,12 @@ internal class DownloadsScreen(
         val complete = record.state == DownloadState.COMPLETE
         val running = record.state == DownloadState.DOWNLOADING
         val paused = record.state == DownloadState.PAUSED
+        val waiting = record.state == DownloadState.WAITING_WIFI
         val fraction = total?.let { (record.bytesDownloaded.toDouble() / it).coerceIn(0.0, 1.0) }
         val state = ui.getString(if (running && record.restarted) R.string.browser_download_restarted else record.state.label())
-        val status = if (fraction != null && (running || paused)) {
+        val status = if (waiting && total != null) {
+            ui.getString(R.string.line_download_waits_wifi_size, Formatter.formatShortFileSize(ui, total))
+        } else if (fraction != null && (running || paused)) {
             ui.getString(R.string.library_item_details, state, percentage.format(fraction))
         } else state
         return LibraryRow.Item(
@@ -144,6 +148,7 @@ internal class DownloadsScreen(
             quickActions = when {
                 running -> if (record.canPause) listOf(pause(record), cancel(record)) else listOf(cancel(record))
                 paused -> listOf(resume(record), cancel(record))
+                waiting -> listOf(now(record), cancel(record))
                 record.state == DownloadState.FAILED && record.canRetry -> listOf(retry(record))
                 else -> emptyList()
             },
@@ -153,6 +158,7 @@ internal class DownloadsScreen(
     }
 
     private fun fileActions(record: DownloadRecord, complete: Boolean, running: Boolean, paused: Boolean): List<LibraryAction> = buildList {
+        val waiting = record.state == DownloadState.WAITING_WIFI
         if (complete) {
             add(action(R.string.library_open) { open(record, DownloadFileAction.OPEN) })
             add(action(R.string.library_open_with) { open(record, DownloadFileAction.OPEN_WITH) })
@@ -165,9 +171,10 @@ internal class DownloadsScreen(
         }
         if (running && record.canPause) add(pause(record))
         if (paused) add(resume(record))
-        if (running || paused) add(cancel(record))
+        if (waiting) add(now(record))
+        if (running || paused || waiting) add(cancel(record))
         if (record.state == DownloadState.FAILED) add(retry(record))
-        if (!running && !paused) add(action(R.string.library_remove_download) { this@DownloadsScreen.remove(record) })
+        if (!running && !paused && !waiting) add(action(R.string.library_remove_download) { this@DownloadsScreen.remove(record) })
     }
 
     private fun addToReader(record: DownloadRecord) = action(R.string.library_add_to_reader) {
@@ -176,6 +183,7 @@ internal class DownloadsScreen(
 
     private fun pause(record: DownloadRecord) = action(R.string.library_pause) { downloads.pause(record.id) }
     private fun resume(record: DownloadRecord) = action(R.string.library_resume) { downloads.resume(record.id) }
+    private fun now(record: DownloadRecord) = action(R.string.line_download_now) { downloads.now(record.id) }
     private fun cancel(record: DownloadRecord) = action(android.R.string.cancel) { downloads.cancel(record.id) }
     private fun retry(record: DownloadRecord) = action(
         if (record.canRetry) R.string.library_retry else R.string.library_retry_unavailable,
@@ -232,5 +240,6 @@ internal class DownloadsScreen(
         DownloadState.FAILED -> R.string.library_failed
         DownloadState.COMPLETE -> R.string.library_complete
         DownloadState.CANCELLED -> R.string.library_cancelled
+        DownloadState.WAITING_WIFI -> R.string.line_download_waits_wifi
     }
 }

@@ -1,0 +1,29 @@
+<resources>
+    <string name="line_trail_link_in">A link in %1$s</string>
+    <string name="line_trail_opener_at">The app that opened it, %1$s</string>
+    <string name="line_trail_keep">Keep this whole trail as a group</string>
+    <string name="line_why_danger">Why Lemma thinks so</string>
+    <string name="line_why_google">Google’s list</string>
+    <string name="line_why_name">The name</string>
+    <string name="line_why_you">You</string>
+    <string name="line_why_passwords">It copies another site to get passwords</string>
+    <string name="line_why_unwanted">It offers software you may not want</string>
+    <string name="line_why_harm">This page may harm your phone</string>
+    <string name="line_why_similar_once">It looks like %1$s, where you were once</string>
+    <string name="line_why_similar">It looks like %1$s, where you were %2$d times</string>
+    <string name="line_why_never">You have never been here before</string>
+    <string name="line_why_before">You have been here before</string>
+    <string name="line_missing">This page isn’t there</string>
+    <string name="line_missing_local">The site answers, but has no page at this address (404).</string>
+    <string name="line_missing_detail">The site answers, but has no page at this address (404). The web’s archive may have an older copy.</string>
+    <string name="line_missing_copy">Look for a copy</string>
+    <string name="line_missing_front">Its front page</string>
+    <string name="line_site_moves_six">Six moves</string>
+    <string name="line_site_moves_seven">Seven moves</string>
+    <string name="line_pull_page">The page, down</string>
+    <string name="line_pull_loads">Loads it again</string>
+    <string name="line_spread_fingers">Two fingers apart</string>
+    <string name="line_spread_read">Bigger text, not just closer</string>
+    <string name="line_spread_text">Text %1$d%%</string>
+    <string name="line_spread_back">Back to %1$d%%</string>
+</resources>

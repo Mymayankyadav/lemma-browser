@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.newtab
 
+import android.app.Dialog
+import org.lemma.browser.approvals.look.LineFill
+import org.lemma.browser.approvals.look.LineSheet
+import org.lemma.browser.approvals.look.LineRows
+import org.lemma.browser.approvals.look.LineButtons
 import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.AlertDialog
@@ -59,6 +64,7 @@ internal class NewTabPage(
     private val onPrivateTabs: (() -> Unit)? = null,
     private val onPersonalTabs: (() -> Unit)? = null,
     private val onPrivateSearch: (() -> Unit)? = null,
+    lineActions: LineHomeActions? = null,
 ) : ScrollView(activity) {
     /** B43 VP03: frames v9-b15 and native-private-home while the v12 look is on (read when the page is made). */
     private val v12 = BrowserChromePreferences(activity).v12Look
@@ -74,10 +80,15 @@ internal class NewTabPage(
     private var request = 0L
     private var recentRequest = 0L
     private var ranked = emptyList<NewTabShortcut>()
-    private var dialog: AlertDialog? = null
+    private var dialog: Dialog? = null
     private val settingsChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key == NewTabPreferences.SHORTCUTS_KEY) refreshShortcuts()
     }
+    private val lineHome = if (lineActions != null && BrowserChromePreferences(activity).lineLook)
+        LineHome(activity, privateMode, history, settings, lineActions,
+            { onOpen(it, NewTabDestination.CURRENT_TAB) }, ::editShortcut, ::showShortcutMenu,
+            { place -> updateShortcuts { it.remove(place) } },
+            { place -> updateShortcuts { it.save(place) } }) else null
     private val shortcutSection = stack().apply { id = R.id.new_tab_shortcuts }
     private val continueSection = stack().apply { id = R.id.new_tab_continue }
     private val recentSection = if (wideV12 && !privateMode) stack().apply {
@@ -109,7 +120,9 @@ internal class NewTabPage(
     init {
         id = R.id.new_tab_layout
         isFillViewport = true
-        setBackgroundColor(color(if (privateMode) R.color.new_tab_private_page else R.color.new_tab_page))
+        setBackgroundColor(if (lineHome != null) {
+            (if (privateMode) LineFill.privateGround else LineFill.ground).of(activity)
+        } else color(if (privateMode) R.color.new_tab_private_page else R.color.new_tab_page))
         val content = object : LinearLayout(activity) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val width = minOf(MeasureSpec.getSize(widthMeasureSpec), dp(if (v12 && privateMode) 656 else if (wideV12) 864 else 560))
@@ -118,7 +131,10 @@ internal class NewTabPage(
         }.apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(if (v12 && !privateMode) 68 else 40), dp(16), dp(20))
-            if (privateMode && v12) {
+            if (lineHome != null) {
+                setPadding(0, 0, 0, 0)
+                addView(lineHome, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            } else if (privateMode && v12) {
                 // Frame native-private-home: the card with the search launch, the session note and a hairline.
                 setPadding(dp(16), dp(if (wideV12) 32 else 16), dp(16), dp(20))
                 addView(v12PrivateHome())
@@ -154,7 +170,7 @@ internal class NewTabPage(
     fun refresh() {
         showHostControls()
         refreshShortcuts()
-        refreshRecentPages()
+        if (lineHome == null) refreshRecentPages()
     }
 
     override fun onAttachedToWindow() {
@@ -169,6 +185,7 @@ internal class NewTabPage(
         recentRequest++
         ranked = emptyList()
         dialog?.dismiss()
+        lineHome?.detach()
         super.onDetachedFromWindow()
     }
 
@@ -337,6 +354,7 @@ internal class NewTabPage(
     }
 
     private fun showHostControls() {
+        lineHome?.let { it.refresh(hooks); return }
         voice.visibility = if (hooks.voiceSearch == null) GONE else VISIBLE
         if (privateMode) {
             lockSlot.removeAllViews()
@@ -531,7 +549,10 @@ internal class NewTabPage(
         shortcutModeButton?.text = resources.getString(R.string.b46_new_tab_shortcut_mode, resources.getString(shortcutModeLabel(mode)))
         shortcutSection.removeAllViews()
         shortcutSection.visibility = GONE
-        if (mode == NewTabShortcutMode.HIDE) return
+        if (mode == NewTabShortcutMode.HIDE) {
+            lineHome?.shortcuts(emptyList(), false, false)
+            return
+        }
         val state = try {
             store.load()
         } catch (_: IOException) {
@@ -539,6 +560,7 @@ internal class NewTabPage(
         }
         val tiles = shortcutGrid(false, mode, state, ranked)
         val canAdd = state.saved.size < SHORTCUT_SLOT_COUNT
+        lineHome?.let { it.shortcuts(tiles, canAdd, true); return }
         val addSlot = if (canAdd) tiles.indexOfFirst { it == null } else -1
         val slots = maxOf(addSlot, tiles.indexOfLast { it != null }) + 1
         val configuration = resources.configuration
@@ -697,6 +719,18 @@ internal class NewTabPage(
             )
             hooks.openMiniBrowser?.let { open -> add(R.string.new_tab_shortcut_open_mini to { open(shortcut.address) }) }
         }
+        if (lineHome != null) {
+            val items = stack()
+            val sheet = LineSheet(activity, shortcut.name, items)
+            actions.forEach { (title, go) ->
+                items.addView(LineRows.row(activity, resources.getString(title), onTap = {
+                    sheet.dismiss()
+                    go()
+                }))
+            }
+            showDialog(sheet)
+            return
+        }
         showDialog(V12AlertBuilder(activity).setTitle(shortcut.name)
             .setItems(actions.map { resources.getString(it.first) }.toTypedArray()) { _, index -> actions[index].second() }
             .create())
@@ -710,22 +744,15 @@ internal class NewTabPage(
             addView(name)
             addView(address, sectionSpace(8))
         }
-        val editor = V12AlertBuilder(activity)
-            .setTitle(if (existing == null) R.string.new_tab_add_shortcut else R.string.new_tab_edit_shortcut)
-            .setView(ScrollView(activity).apply { addView(fields) })
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(android.R.string.ok, null)
-            .create()
-        showDialog(editor)
-        editor.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+        fun save(done: () -> Unit) {
             if (name.text.isBlank()) {
                 name.error = resources.getString(R.string.new_tab_shortcut_name_required)
-                return@setOnClickListener
+                return
             }
             val shortcut = newShortcut(name.text.toString(), address.text.toString())
             if (shortcut == null) {
                 address.error = resources.getString(R.string.invalid_address)
-                return@setOnClickListener
+                return
             }
             if (updateShortcuts { state ->
                 val previous = state.saved.firstOrNull { it.address == existing?.address }
@@ -738,11 +765,30 @@ internal class NewTabPage(
                 } else {
                     state.save(shortcut.copy(pinnedPosition = previous?.pinnedPosition), existing)
                 }
-            }) editor.dismiss()
+            }) done()
         }
+        val title = if (existing == null) R.string.new_tab_add_shortcut else R.string.new_tab_edit_shortcut
+        if (lineHome != null) {
+            lateinit var sheet: LineSheet
+            val save = LineButtons.button(activity, resources.getString(android.R.string.ok)) { save(sheet::dismiss) }
+            val cancel = LineButtons.button(activity, resources.getString(android.R.string.cancel),
+                LineButtons.Style.SECOND) { sheet.dismiss() }
+            sheet = LineSheet(activity, resources.getString(title), fields, footer = LineButtons.pair(activity, save, cancel))
+            showDialog(sheet)
+            return
+        }
+        val editor = V12AlertBuilder(activity)
+            .setTitle(title)
+            .setView(ScrollView(activity).apply { addView(fields) })
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok, null)
+            .create()
+        showDialog(editor)
+        editor.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener { save(editor::dismiss) }
     }
 
-    private fun shortcutField(label: Int, value: String, uri: Boolean, length: Int) = EditText(activity).apply {
+    private fun shortcutField(label: Int, value: String, uri: Boolean, length: Int) =
+        (if (lineHome == null) EditText(activity) else LineButtons.field(activity, resources.getText(label))).apply {
         setHint(label)
         inputType = InputType.TYPE_CLASS_TEXT or
             (if (uri) InputType.TYPE_TEXT_VARIATION_URI else InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
@@ -750,11 +796,11 @@ internal class NewTabPage(
         filters = arrayOf(InputFilter.LengthFilter(length))
         imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
-        minHeight = dp(48)
+        if (lineHome == null) minHeight = dp(48)
         setText(value)
     }
 
-    private fun showDialog(next: AlertDialog) {
+    private fun showDialog(next: Dialog) {
         if (!isAttachedToWindow || activity.isFinishing) return
         dialog?.dismiss()
         dialog = next

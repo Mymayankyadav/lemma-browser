@@ -18,6 +18,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.SparseArray
 import android.view.InputDevice
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -187,11 +188,14 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
         super.onDetachedFromWindow()
     }
 
-    internal fun touch(downTime: Long, action: Int, point: PointF): Boolean {
+    internal fun touch(downTime: Long, action: Int, point: PointF): Boolean =
+        touch(downTime, action, point, SystemClock.uptimeMillis())
+
+    internal fun touch(downTime: Long, action: Int, point: PointF, eventTime: Long): Boolean {
         val location = IntArray(2)
         getLocationOnScreen(location)
         val event = MotionEvent.obtain(
-            downTime, SystemClock.uptimeMillis(), action, point.x + location[0], point.y + location[1], 0,
+            downTime, eventTime, action, point.x + location[0], point.y + location[1], 0,
         )
         event.source = InputDevice.SOURCE_TOUCHSCREEN
         event.offsetLocation(-location[0].toFloat(), -location[1].toFloat())
@@ -200,6 +204,17 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
         } finally {
             event.recycle()
         }
+    }
+
+    /**
+     * B48 Part C · one native key event, as a hardware keyboard would deliver it. It goes straight to Gecko's key
+     * handling, past this view's own Owner-input hooks, so a key Claude presses never pauses Drive as an Owner key does.
+     * The caller has already verified the recipient and armed the page's key boundary.
+     */
+    internal fun key(downTime: Long, action: Int, keyCode: Int, metaState: Int): Boolean {
+        val event = KeyEvent(downTime, SystemClock.uptimeMillis(), action, keyCode, 0, metaState,
+            KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
+        return if (action == KeyEvent.ACTION_DOWN) super.onKeyDown(keyCode, event) else super.onKeyUp(keyCode, event)
     }
 
     internal fun focusEditorAt(point: PointF): Boolean {

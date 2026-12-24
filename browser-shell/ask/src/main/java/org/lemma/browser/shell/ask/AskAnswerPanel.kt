@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.ask
 
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.core.R as Signs
+
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -249,6 +252,7 @@ internal class V12PinnedAnswersPage(
     private val onUnpin: (AskSayAnswer) -> Unit,
     private val onDismiss: () -> Unit,
 ) {
+    private val line = BrowserChromePreferences(activity).lineLook
     private val palette: V12Palette = V12Tokens.palette(activity)
     private val wide = activity.resources.configuration.screenWidthDp > 700
     private val overlay: BrowserContentOverlay = BrowserContentOverlay(activity, onBack = ::dismiss, onDismiss = onDismiss)
@@ -260,6 +264,35 @@ internal class V12PinnedAnswersPage(
     fun show(initial: List<AskSayAnswer>, justPinned: Boolean = false): Boolean {
         if (!BrowserChromePreferences(activity).v12Look) return false
         val viewport = browserContentViewport(activity) ?: return false
+        if (line) {
+            val bar = LineBar(activity)
+            val heading = LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = activity.lineDp(60)
+                addView(activity.lineIconButton(activity.getText(R.string.b47i_back_browser),
+                    Signs.drawable.line_icon_back) { dismiss() })
+                addView(activity.lineWords(activity.getText(R.string.ask_pinned_answers), LineType(26f, 32f, 640)),
+                    LinearLayout.LayoutParams(0, WRAP, 1f))
+                addView(activity.lineIconButton(activity.getText(R.string.b47i_pins_search),
+                    Signs.drawable.line_icon_search) { bar.openEditor() })
+            }
+            bar.bind(LineBar.Model(mode = LineBar.Mode.SEARCH,
+                hint = activity.getText(R.string.b47i_pins_search), assistantTap = onAsk,
+                dismissOnSubmit = false, typed = ::showRows,
+                editing = { open -> if (!open) showRows("") }, submit = ::showRows))
+            search = bar.editor
+            overlay.setBackgroundColor(LineFill.ground.of(activity))
+            overlay.addView(column().apply {
+                addView(heading)
+                addView(ScrollView(activity).apply { addView(content) }, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                addView(bar, LinearLayout.LayoutParams(MATCH, WRAP).apply {
+                    setMargins(px(12), px(6), px(12), px(10))
+                })
+            }, FrameLayout.LayoutParams(MATCH, MATCH))
+            render(initial, justPinned)
+            overlay.showIn(viewport)
+            return true
+        }
         overlay.setBackgroundColor(palette.page)
         overlay.addView(column().apply {
             addView(LinearLayout(activity).apply {
@@ -290,6 +323,23 @@ internal class V12PinnedAnswersPage(
     /** Re-render after a successful store operation; preserve an active search where possible. */
     fun render(snapshot: List<AskSayAnswer>, justPinned: Boolean = false) {
         val query = search?.text?.toString().orEmpty()
+        if (line) {
+            answers = snapshot
+            content.removeAllViews()
+            content.setPadding(px(20), px(12), px(20), px(24))
+            if (justPinned) content.addView(activity.lineWords(activity.getText(R.string.b47i_answer_pinned),
+                LineTypes.second, LineWords.quiet).apply {
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            })
+            if (answers.isEmpty()) {
+                content.addView(activity.lineWords(activity.getText(R.string.b47i_pins_empty_title), LineTypes.section))
+                content.addView(activity.lineWords(activity.getText(R.string.b47i_pins_empty_body), LineTypes.row))
+                content.addView(LineButtons.button(activity, activity.getText(R.string.b47i_ask_page), onTap = onAsk))
+            }
+            content.addView(rows)
+            showRows(query)
+            return
+        }
         search = null
         answers = snapshot
         content.removeAllViews()
@@ -356,9 +406,25 @@ internal class V12PinnedAnswersPage(
     private fun showRows(query: String) {
         rows.removeAllViews()
         val visible = answers.filter { answer ->
-            query.isBlank() || answer.title.orEmpty().contains(query, ignoreCase = true) ||
+            query.isBlank() || (line && answer.question.orEmpty().contains(query, ignoreCase = true)) ||
+                answer.title.orEmpty().contains(query, ignoreCase = true) ||
                 answer.say.contains(query, ignoreCase = true) ||
                 answer.sources.any { it.label.contains(query, ignoreCase = true) }
+        }
+        if (line) {
+            if (visible.isEmpty() && answers.isNotEmpty()) {
+                rows.addView(activity.lineWords(activity.getText(R.string.b47i_pins_no_match), LineTypes.row))
+            }
+            for (answer in visible) {
+                val title = answer.question?.takeIf(String::isNotBlank)
+                    ?: answer.title?.takeIf(String::isNotBlank) ?: answer.say.take(90)
+                val summary = answer.say.takeIf { it != title }?.take(180)
+                    ?: answer.sources.joinToString(" · ") { it.label }.takeIf(String::isNotBlank)
+                val unpin = activity.lineIconButton(activity.getString(R.string.b47i_unpin_named, title),
+                    Signs.drawable.line_icon_close) { onUnpin(answer) }
+                rows.addView(LineRows.row(activity, title, summary, end = unpin) { onOpen(answer) })
+            }
+            return
         }
         if (visible.isEmpty()) {
             rows.place(label(activity.getText(R.string.b47i_pins_no_match), 14f, color = palette.muted).apply {

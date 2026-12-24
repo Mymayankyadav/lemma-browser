@@ -23,12 +23,16 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.time.LocalDate
 import org.lemma.browser.shell.R
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.chrome.V12ButtonKind
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12IconDrawable
@@ -74,6 +78,117 @@ internal class CompanionPanel(
     private val actions: Actions,
 ) : LinearLayout(context) {
     /** B45: the Claude sheet on the v12 tokens while v12 is on. Read again on every open, so a late host setting counts. */
+    private var live: LineComposer? = null
+    private var reminderNote: LineNote? = null
+    private val inBubble: Boolean get() = live != null
+    private val starters = LinearLayout(context).apply { orientation = VERTICAL }
+    private var offline = false
+    private var unanswered = false
+    private val connectionCard = LinearLayout(context).apply {
+        orientation = VERTICAL
+        visibility = GONE
+        isSaveFromParentEnabled = false
+        accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        setPadding(context.dp(18), context.dp(14), context.dp(18), context.dp(16))
+    }
+
+    fun connection(disconnected: Boolean) {
+        if (live == null || disconnected == offline) return
+        offline = disconnected
+        showConnection()
+    }
+
+    fun noReply() {
+        if (live == null) return
+        unanswered = true
+        showConnection()
+    }
+
+    private fun showConnection() {
+        val current = live ?: return
+        connectionCard.removeAllViews()
+        if (!offline && !unanswered) {
+            connectionCard.visibility = GONE
+            reflectVisibility()
+            return
+        }
+        connectionCard.apply {
+            background = context.lineShape(if (offline) LineFill.seaPale else LineFill.hibiscusPale, 22)
+            addView(context.lineWords(context.getText(if (offline) R.string.line_chat_offline else R.string.line_chat_no_reply),
+                LineTypes.assistant))
+            val detail = if (offline) context.getString(R.string.line_chat_offline_detail,
+                current.attachment.assistant.displayName(context)) else context.getString(R.string.line_chat_no_reply_detail)
+            addView(context.lineWords(detail, LineTypes.read))
+            addView(LineButtons.button(context, context.getText(R.string.line_chat_again), LineButtons.Style.SECOND) {
+                if (current !== live) return@button
+                connection(context.lineOffline())
+                if (!offline) {
+                    unanswered = false
+                    showConnection()
+                    current.bar.openEditor()
+                }
+            }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { topMargin = context.dp(10) })
+            visibility = VISIBLE
+        }
+        reflectVisibility()
+    }
+
+    // The answer sheet owns focus and covers the browser toolbar. Keep its receipt here too.
+    fun reminderSaved(words: String, undo: () -> Unit) {
+        val composer = live ?: return
+        reminderNote?.let { removeView(it) }
+        val note = LineNote(context)
+        reminderNote = note
+        addView(note, indexOfChild(composer), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        note.show(words, context.getText(R.string.line_reminder_undo), action = {
+            if (reminderNote === note && live === composer) undo()
+        })
+    }
+
+    fun bindListener(attachment: CompanionAttachment?, choose: () -> Unit,
+                     submit: (CompanionAttachment) -> Unit) {
+        if (attachment == live?.attachment) return
+        reminderNote?.let { removeView(it) }
+        reminderNote = null
+        live?.let { removeView(it) }
+        removeView(connectionCard)
+        connectionCard.removeAllViews()
+        connectionCard.visibility = GONE
+        offline = false
+        unanswered = false
+        live = null
+        starters.removeAllViews()
+        if (attachment != null) {
+            question.id = NO_ID
+            val next = LineComposer(context, actions, choose, submit, attachment, question.text.toString())
+            live = next
+            addView(connectionCard, indexOfChild(taskBody), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                setMargins(context.dp(20), context.dp(8), context.dp(20), context.dp(12))
+            })
+            addView(next, indexOfChild(taskBody), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                marginStart = context.dp(12)
+                marginEnd = context.dp(12)
+                topMargin = context.dp(8)
+            })
+            val explain = context.getString(R.string.line_ask_explain)
+            starters.addView(LineRows.row(context, explain, icon = Signs.drawable.line_icon_book, onTap = {
+                if (!busy) {
+                    actions.draft(explain)
+                    next.bar.openEditor()
+                }
+            }))
+            starters.addView(LineRows.row(context, context.getString(R.string.line_ask_draw),
+                icon = Signs.drawable.line_icon_pencil, onTap = { if (!busy) actions.draw() }))
+            actions.pen()?.let { open ->
+                starters.addView(LineRows.row(context, context.getString(R.string.line_pen_open),
+                    icon = Signs.drawable.line_icon_pencil, onTap = { if (!busy) open() }))
+            }
+            next.draft(question.text.toString(), busy)
+        } else question.id = R.id.companion_compose
+        restyleSurface()
+        reflectVisibility()
+    }
+
     private var palette: V12Palette? = null
     private val v12 get() = palette != null
     interface Actions {
@@ -103,8 +218,14 @@ internal class CompanionPanel(
         fun copy(answer: CompanionSay)
         fun pin(page: CompanionTab, answer: CompanionSay, auto: Boolean = false, button: Button? = null)
         fun pinState(page: CompanionTab, answer: CompanionSay, button: Button)
+        fun study(message: CompanionMessage): (() -> Unit)? = null
         fun card(page: CompanionTab, answer: CompanionSay)
         fun notes(page: CompanionTab, answer: CompanionSay)
+        fun pen(): (() -> Unit)? = null
+        fun markState(message: CompanionMessage): MarkQuestion.State? = null
+        fun showWhere(message: CompanionMessage) = Unit
+        fun canRemind(message: CompanionMessage): Boolean = false
+        fun remind(message: CompanionMessage, day: LocalDate, sentence: String) {}
         fun reopenChat()
         /** B45: Close in the v12 head. */
         fun hide() = Unit
@@ -146,6 +267,10 @@ internal class CompanionPanel(
         visibility = GONE
     }
     private val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+    private var taskAvailable = false
+    private var taskActive = false
+    private val taskBody = FrameLayout(context).apply { visibility = GONE; isSaveFromParentEnabled = false }
+    private var showComposerAdd = true
     private val state = text(14f).apply {
         id = R.id.companion_state
         typeface = Typeface.DEFAULT_BOLD
@@ -280,6 +405,7 @@ internal class CompanionPanel(
     private var unavailable: AskUnavailable? = null
     private var busy = false
     private var hasChips = false
+    private var reviewingPictures = false
     private var listening = false
     private var canKeep = true
     private var canStop = false
@@ -321,6 +447,7 @@ internal class CompanionPanel(
         composer.addView(question, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         composer.addView(send)
         addView(composer)
+        addView(taskBody, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         palette = if (BrowserChromePreferences(context).v12Look) V12Tokens.palette(context) else null
         restyle()
     }
@@ -341,6 +468,10 @@ internal class CompanionPanel(
     }
 
     private fun restyleSurface() {
+        if (inBubble || taskActive && BrowserChromePreferences(context).lineLook) {
+            setBackgroundColor(LineFill.sheet.of(context))
+            return
+        }
         val p = palette
         if (p == null) {
             setBackgroundColor(context.getColor(R.color.browser_menu_surface))
@@ -473,9 +604,9 @@ internal class CompanionPanel(
     }
 
     private fun placeComposer(v12: Boolean) {
-        if (!v12 && composer.childCount == 4 && composer.getChildAt(1) === pen) return
+        if (!v12 && composer.childCount == 4 && composer.getChildAt(0) === add && composer.getChildAt(1) === pen) return
         composer.removeAllViews()
-        composer.addView(add)
+        if (add.parent == null) composer.addView(add)
         if (!v12) composer.addView(pen)
         composer.addView(question, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         if (v12) {
@@ -483,6 +614,31 @@ internal class CompanionPanel(
             composer.addView(voice)
         }
         composer.addView(send)
+    }
+
+    // Keep one Add context action in the whole panel, including its hidden children.
+    // A task can start from a page where the ordinary composer is unavailable.
+    private fun placeAdd(taskOnly: Boolean) {
+        if (taskOnly && add.parent === composer) {
+            composer.removeView(add)
+            addView(add, indexOfChild(taskBody), LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        } else if (!taskOnly && add.parent === this) {
+            removeView(add)
+            composer.addView(add, 0)
+        }
+        add.visibility = if (taskOnly || showComposerAdd) VISIBLE else GONE
+    }
+
+    fun taskSurface(available: Boolean, view: View?) {
+        taskAvailable = available
+        val changed = taskActive != (view != null)
+        taskActive = view != null
+        if (changed && BrowserChromePreferences(context).lineLook) restyleSurface()
+        if (taskBody.getChildAt(0) !== view) {
+            taskBody.removeAllViews()
+            if (view != null) taskBody.addView(view, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+        reflectVisibility()
     }
 
     fun state(
@@ -496,7 +652,7 @@ internal class CompanionPanel(
         searchable = allowed
         this.unavailable = unavailable
         modeAvailable = available
-        add.visibility = if (contextAllowed || (v12 && allowed)) VISIBLE else GONE
+        showComposerAdd = contextAllowed || (v12 && allowed)
         pen.visibility = if (contextAllowed) VISIBLE else GONE
         canOpenChat = reopen
         val next = if (listening) R.string.companion_send else R.string.companion_send_claude
@@ -518,6 +674,13 @@ internal class CompanionPanel(
         statusActions.removeAllViews()
         statusActions.visibility = GONE
         status.text = label.orEmpty()
+        if (inBubble) {
+            status.contentDescription = null
+            if (unanswered && label != null) {
+                unanswered = false
+                showConnection()
+            }
+        }
         reflectVisibility()
     }
 
@@ -589,6 +752,7 @@ internal class CompanionPanel(
             changingDraft = false
         }
         busy = sending
+        live?.draft(text, sending)
         question.isEnabled = !sending
         add.isEnabled = !sending
         pen.isEnabled = !sending
@@ -597,6 +761,7 @@ internal class CompanionPanel(
         chips.findViewById<CompanionPhotoChip>(R.id.companion_photo_chip)?.setEditable(!sending)
         for (index in 0 until chips.childCount) {
             (chips.getChildAt(index) as? CompanionImageChip)?.setEditable(!sending)
+            (chips.getChildAt(index) as? CompanionPhotoChip)?.setEditable(!sending)
         }
         send.isEnabled = !sending && validQuestion(if (preserveWhitespace) text else text.trim())
         send.alpha = if (v12 && !send.isEnabled) 0.4f else 1f
@@ -604,9 +769,23 @@ internal class CompanionPanel(
     }
 
     fun chips(selected: Map<CompanionChip, List<CaptureDraft>>, previewPhotos: Boolean = false,
-              displayNames: Map<CompanionChip, String> = emptyMap()) {
+              displayNames: Map<CompanionChip, String> = emptyMap(), videoPictures: Boolean = false) {
+        reviewingPictures = videoPictures
+        live?.reviewingPictures(videoPictures)
+        starters.visibility = if (videoPictures) GONE else VISIBLE
         chips.removeAllViews()
         for ((chip, drafts) in selected) {
+            if (videoPictures && chip == CompanionChip.FILE) {
+                drafts.forEachIndexed { index, draft ->
+                    chips.addView(CompanionPhotoChip(context, checkNotNull(draft.jpeg)) {
+                        if (!busy) actions.dismissChip(chip)
+                    }.apply {
+                        number(index + 1, drafts.size)
+                        setEditable(!busy)
+                    })
+                }
+                continue
+            }
             val drawing = drafts.singleOrNull()?.drawing
             if (drawing != null) {
                 chips.addView(DrawingChip(context, drawing.attachment, drawing.expanded, actions::drawingSize) {
@@ -653,7 +832,7 @@ internal class CompanionPanel(
     private fun askCard(message: CompanionMessage, ask: CompanionAsk, peek: Boolean): CompanionAskCard =
         CompanionAskCard(context, checkNotNull(palette), ask, peek, java.time.Instant::now,
             answered = { actions.answered(message) }, canReply = { actions.canAnswer(message) },
-            reply = { actions.answerAsk(message, it) }, expand = actions::expand)
+            reply = { actions.answerAsk(message, it) }, expand = actions::expand, useBar = inBubble)
 
     fun messages(thread: List<CompanionMessage>, makeCard: Boolean, notes: Boolean) {
         makeCardAvailable = makeCard
@@ -661,7 +840,8 @@ internal class CompanionPanel(
         lastLine.text = thread.lastOrNull { it.answer != null }?.answer?.text?.lineSequence()?.firstOrNull().orEmpty()
         messages.removeAllViews()
         threadEmpty = thread.isEmpty()
-        if (v12 && threadEmpty) messages.addView(visibilityHint)
+        if (inBubble && threadEmpty) messages.addView(starters)
+        else if (v12 && threadEmpty) messages.addView(visibilityHint)
         peekAsk.removeAllViews()
         lastAsk = if (v12) thread.lastOrNull { message ->
             message.answer?.ask?.let { !it.expired(java.time.Instant.now()) && !actions.answered(message) } == true
@@ -673,7 +853,13 @@ internal class CompanionPanel(
             val page = message.page ?: return@forEach
             message.question?.let { question ->
                 val p = palette
-                if (p == null) {
+                if (inBubble) {
+                    messages.addView(context.lineWords(question, LineTypes.read).apply {
+                        setPadding(context.dp(14), context.dp(10), context.dp(14), context.dp(10))
+                        background = context.lineShape(LineFill.tint, 18)
+                    })
+                    if (p != null && message.chips.isNotEmpty()) messages.addView(ownerAttachmentChips(context, p, message))
+                } else if (p == null) {
                     messages.addView(text(15f).apply {
                         text = question
                         typeface = Typeface.DEFAULT_BOLD
@@ -698,8 +884,41 @@ internal class CompanionPanel(
                 }
             }
             message.answer?.let { answer ->
-                if (!v12 || answer.text.isNotBlank()) answer(page, answer, message.referenceSources, message.pinPage ?: page, message.linkTabs)
+                if (!v12 || answer.text.isNotBlank()) answer(page, answer, message.referenceSources, message.pinPage ?: page,
+                    message.linkTabs, if (inBubble) actions.study(message) else null, inBubble && message.numbered)
+                if (inBubble && message === thread.lastOrNull { it.answer != null }) actions.pen()?.let { open ->
+                    messages.addView(LineButtons.button(context, context.getText(R.string.line_pen_open), onTap = open))
+                }
+                if (inBubble) actions.markState(message)?.let { state ->
+                    val label = context.getText(R.string.line_show_where)
+                    if (state == MarkQuestion.State.WAITING) {
+                        messages.addView(LineStates.waiting(context, label))
+                    } else {
+                        if (state == MarkQuestion.State.MISSED) {
+                            messages.addView(context.lineWords(context.getText(R.string.line_where_none), LineTypes.second))
+                        }
+                        messages.addView(LineButtons.button(context, label, LineButtons.Style.SECOND) {
+                            actions.showWhere(message)
+                        })
+                    }
+                }
+                if (inBubble && actions.canRemind(message)) {
+                    val today = LocalDate.now()
+                    AnswerDate.find(answer.text, today)?.let { date ->
+                        messages.addView(LineButtons.button(context,
+                            context.getString(R.string.line_reminder_action, date.words(today)), LineButtons.Style.SECOND) {
+                            if (actions.canRemind(message) && AnswerDate.find(answer.text) == date)
+                                actions.remind(message, date.day, date.sentence)
+                        })
+                    }
+                }
                 if (v12) answer.ask?.let { messages.addView(askCard(message, it, peek = false)) }
+                message.cancelledAsk?.let { cancelled ->
+                    messages.addView(text(13f).apply {
+                        text = context.getString(R.string.b49_cancelled_question, cancelled.question)
+                        palette?.let { v12Text(it.muted, 13f) }
+                    })
+                }
             }
         }
         scroll.post { scroll.fullScroll(FOCUS_DOWN) }
@@ -707,20 +926,32 @@ internal class CompanionPanel(
     }
 
     private fun answer(page: CompanionTab, answer: CompanionSay, sources: Map<String, CompanionTab>, pinPage: CompanionTab,
-                       sent: List<CompanionTab>) {
+                       sent: List<CompanionTab>, study: (() -> Unit)?, numbered: Boolean) {
         val p = palette
-        if (p != null) messages.addView(text(12f).apply {
+        if (p != null && !inBubble) messages.addView(text(12f).apply {
             v12Text(p.info, 12f, 600)
             text = context.getString(R.string.b45_claude)
             setPadding(context.dp(4), context.dp(14), 0, context.dp(2))
         })
-        messages.addView(text(15f).apply {
+        val rows = if (numbered) groupSentences(answer, sources, sent) else emptyList()
+        if (rows.isNotEmpty()) for ((number, sentence) in rows) {
+            val row = LinearLayout(context)
+            row.addView(groupNumber(context, number), context.lineDp(34), context.lineDp(34))
+            row.addView(LinearLayout(context).apply {
+                orientation = VERTICAL
+                setPadding(context.lineDp(14), 0, 0, context.lineDp(16))
+                addView(context.lineWords(sentence, LineTypes.row))
+                addView(context.lineWords(webUri(sent[number - 1].address)?.host.orEmpty(), LineTypes.second))
+            }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            messages.addView(row)
+        } else messages.addView(text(15f).apply {
             setPadding(if (p == null) 0 else context.dp(4), context.dp(10), 0, 0)
             text = answer.text
             setTextIsSelectable(true)
-            if (p != null) v12Text(p.text, 15f)
+            if (inBubble) lineAppearance(LineTypes.read) else if (p != null) v12Text(p.text, 15f)
         })
         for (ref in answer.references.distinctBy { it.number to it.elementId }.take(50)) {
+            if (numbered && ref.elementId !in sources) continue
             messages.addView(text(13f).apply {
                 text = if (ref.quote.isNullOrEmpty()) context.getString(R.string.companion_reference_number, ref.number)
                 else context.getString(R.string.companion_reference, ref.number, ref.quote)
@@ -737,6 +968,9 @@ internal class CompanionPanel(
             for (link in answer.links.distinct().filter { actions.canOpenLink(page, it, sent) }.take(50)) {
                 messages.addView(conversationLinkButton(context, p, link) { actions.openLink(page, link, sent) })
             }
+        }
+        study?.let { open ->
+            messages.addView(LineButtons.button(context, context.getText(R.string.line_answer_tutor), onTap = open))
         }
         val row = LinearLayout(context)
         row.addView(action(R.string.ask_copy) { actions.copy(answer) })
@@ -770,7 +1004,7 @@ internal class CompanionPanel(
         head.visibility = if (p != null && !showingPeek) VISIBLE else GONE
         header.visibility = if ((searchable || p == null) && !questionPeek) VISIBLE else GONE
         stop.visibility = if (searchable && canStop) VISIBLE else GONE
-        more.visibility = if (searchable || p == null) VISIBLE else GONE
+        more.visibility = if (!reviewingPictures && (searchable || p == null)) VISIBLE else GONE
         scroll.visibility = if (body) VISIBLE else GONE
         empty.visibility = if (!searchable && !showingPeek) VISIBLE else GONE
         lastLine.visibility = if (searchable && showingPeek && lastLine.text.isNotEmpty()) VISIBLE else GONE
@@ -787,6 +1021,27 @@ internal class CompanionPanel(
         send.visibility = VISIBLE
         // The earlier look keeps its legacy header text; the v12 one shows the state under the avatar.
         if (p != null && !searchable) state.visibility = GONE else state.visibility = VISIBLE
+        placeAdd(taskAvailable && !taskActive && !searchable && !showingPeek)
+        taskBody.visibility = if (taskActive) VISIBLE else GONE
+        live?.let { current ->
+            head.visibility = GONE
+            avatar.visibility = GONE
+            groupLine.visibility = GONE
+            visibilityHint.visibility = GONE
+            composer.visibility = GONE
+            current.replying(waitingForAnswer)
+            current.visibility = if (body && listening && !taskActive && !offline &&
+                (!waitingForAnswer || lastAsk?.answer?.ask?.allowText == true)) VISIBLE else GONE
+            state.lineAppearance(LineTypes.second, LineWords.quiet)
+            status.lineAppearance(LineTypes.second, LineWords.quiet)
+            stop.minimumHeight = context.dp(48)
+            stop.lineAppearance(LineTypes.button, LineWords.alarmWords)
+            more.minimumHeight = context.dp(48)
+        }
+        if (taskActive) {
+            for (view in listOf(header, peekAsk, scroll, empty, statusCard, modeAction, openChat, chipsScroll, composer)) view.visibility = GONE
+            head.visibility = if (BrowserChromePreferences(context).lineLook) GONE else VISIBLE
+        }
     }
 
     private fun text(size: Float) = TextView(context).apply {
@@ -795,7 +1050,7 @@ internal class CompanionPanel(
         gravity = Gravity.CENTER_VERTICAL
     }
 
-    fun input() = question
+    fun input() = live?.bar?.editor ?: question
 
     private fun action(label: Int, onClick: () -> Unit) = action(context.getString(label), onClick).apply { setText(label) }
 
@@ -816,3 +1071,6 @@ internal class CompanionPanel(
 private object RippleDrawableCompat {
     fun slot(palette: V12Palette) = org.lemma.browser.shell.chrome.v12SlotBackground(palette)
 }
+
+internal fun AnswerDate.confirmed(context: Context): String =
+    context.getString(R.string.line_reminder_saved, words(LocalDate.now()))

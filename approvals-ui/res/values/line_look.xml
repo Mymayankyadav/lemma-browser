@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <item type="id" name="line_box" />
+    <item type="id" name="line_type" />
+    <string name="line_close">Close</string>
+    <string name="line_clear">Clear</string>
+    <string name="line_copy">Copy this page’s address</string>
+    <string name="line_go">Go</string>
+    <string name="line_start">Start</string>
+    <string name="line_send">Send</string>
+    <string name="line_stop">Stop</string>
+    <string name="line_stop_task">Stop, %1$s</string>
+    <string name="line_change">%1$s, change</string>
+    <string name="line_mic">Say it</string>
+    <string name="line_clip">Add a photo or file</string>
+    <string name="line_menu">Page menu</string>
+    <string name="line_search">Search, or type an address</string>
+    <string name="line_search_short">Search</string>
+    <string name="line_private_search">Search privately</string>
+    <string name="line_no_app">Bring an assistant to this page</string>
+    <string name="line_choose_who">Choose who answers</string>
+    <string name="line_ask_app">Ask %1$s about this page</string>
+    <string name="line_named_claude">Claude</string>
+    <string name="line_named_chatgpt">ChatGPT</string>
+    <string name="line_unnamed">Your assistant</string>
+    <string name="line_your_assistant">your assistant</string>
+    <string name="line_personal">This page is personal. Switch to Private</string>
+    <string name="line_private">This page is private. Switch to Personal</string>
+    <string name="line_pages">%1$d pages open</string>
+    <string name="line_one_page">1 page open</string>
+    <string name="line_close_title">Close %1$s</string>
+    <string name="line_back">Back</string>
+    <string name="line_open_private">New private page</string>
+</resources>

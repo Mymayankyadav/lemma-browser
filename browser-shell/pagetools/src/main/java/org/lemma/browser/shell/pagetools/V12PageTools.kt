@@ -27,6 +27,8 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
 import org.lemma.browser.shell.R
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.chrome.V12ButtonKind
 import org.lemma.browser.shell.chrome.V12Fill
 import org.lemma.browser.shell.chrome.V12Icon
@@ -102,12 +104,54 @@ internal class V12TranslateLook(
     private var drawn: V12Palette? = null
     private var on = false
 
-    fun apply(v12: Boolean) {
+    private var line = false
+
+    fun apply(v12: Boolean, useLine: Boolean = false) {
         val palette = if (v12) V12Tokens.palette(context) else null
-        if (v12 == on && palette == drawn) return
+        if (v12 == on && palette == drawn && line == useLine) return
+        if (line) {
+            icon.imageTintList = null
+            icon.scaleType = ImageView.ScaleType.CENTER
+            options.imageTintList = null
+            options.setPadding(0, 0, 0, 0)
+        }
+        line = useLine
         on = v12
         drawn = palette
         listOf(message, button, options, icon, hairline, row).forEach { (it.parent as? ViewGroup)?.removeView(it) }
+        if (line) {
+            bar.setPadding(0, 0, 0, 0)
+            bar.setBackgroundColor(LineFill.tint.of(context))
+            row.setPaddingRelative(context.lineDp(16), 0, context.lineDp(4), 0)
+            row.minimumHeight = context.lineDp(56)
+            val ink = ColorStateList.valueOf(LineWords.words.of(context))
+            icon.setImageResource(Signs.drawable.line_icon_translate)
+            icon.imageTintList = ink
+            icon.scaleType = ImageView.ScaleType.FIT_CENTER
+            row.addView(icon, LinearLayout.LayoutParams(context.lineDp(24), context.lineDp(24)).apply {
+                marginEnd = context.lineDp(12)
+            })
+            val sample = context.lineWords("", LineTypes.smallButton)
+            for (view in listOf(message, button)) {
+                view.setTextColor(ink)
+                view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, sample.textSize)
+                view.typeface = sample.typeface
+            }
+            button.background = context.lineShape(null, 24, LineEdge.outline)
+            button.stateListAnimator = null
+            button.elevation = 0f
+            options.background = null
+            options.setImageResource(Signs.drawable.line_icon_more)
+            options.scaleType = ImageView.ScaleType.FIT_CENTER
+            options.imageTintList = ink
+            val inset = context.lineDp(12)
+            options.setPadding(inset, inset, inset, inset)
+            row.addView(message, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            row.addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            row.addView(options, LinearLayout.LayoutParams(context.lineDp(48), context.lineDp(48)))
+            bar.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            return
+        }
         if (palette == null) {
             bar.setPadding(barPadding[0], barPadding[1], barPadding[2], barPadding[3])
             bar.background = barBackground

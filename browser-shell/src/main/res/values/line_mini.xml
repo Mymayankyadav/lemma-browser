@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="line_mini_menu">Find, reload, dock or share</string>
+    <string name="line_mini_find">Find</string>
+    <string name="line_mini_close">Close it</string>
+    <string name="line_mini_dock">Dock it</string>
+    <string name="line_mini_float">Let it float</string>
+    <string name="line_mini_another">Another open page</string>
+    <string name="line_mini_beside">As the button beside the bar</string>
+    <string name="line_mini_keep">Keep it above other apps</string>
+    <string name="line_mini_keep_note">To look at. A tap brings you back.</string>
+    <string name="line_mini_private">Private pages can’t float</string>
+    <string name="line_mini_private_note">They would show over your lock</string>
+    <string name="line_mini_failed">It didn’t load</string>
+    <string name="line_mini_failed_note">The address may be wrong, or the site is asleep.</string>
+    <string name="line_mini_open_full">Open full</string>
+</resources>

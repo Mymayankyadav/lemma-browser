@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b49_save_title">Save to this device?</string>
+    <string name="b49_unknown_size">Unknown size</string>
+    <string name="b49_save_details">File: %1$s\nSize: %2$s\nDestination: Downloads\n\nThis file stays on your phone after you close Private tabs. It won\'t be shared with Claude.</string>
+    <string name="b49_save_image">Save image</string>
+    <string name="b49_save_file">Save file</string>
+    <string name="b49_saved_to_downloads">Saved to Downloads</string>
+</resources>

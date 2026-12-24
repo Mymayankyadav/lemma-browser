@@ -18,6 +18,7 @@ import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.ensureMenuExtension
 import org.lemma.browser.shell.companionMediaSeekPosition
+import org.lemma.browser.shell.features.downloadSize
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
@@ -45,6 +46,7 @@ class MediaSaveAttachment @JvmOverloads constructor(
     private var closed = false
     private var active: GeckoSession? = null
     private var flow = 0L
+    private var admission: MediaWifiGate? = null
     private var resume: Resume? = null
     private val refresh = Runnable(::update)
     private val layout = ViewTreeObserver.OnGlobalLayoutListener(::update)
@@ -98,23 +100,31 @@ class MediaSaveAttachment @JvmOverloads constructor(
             current(owner, stamp) && connection.revision == revision && connection.root(address) === root
         }
         val documentsById = mutableMapOf<String, MediaDocumentConnection.Document>()
+        val sizes = mutableMapOf<String, Long>()
         controller.show(MediaSavePage(address, context?.title ?: activity.title.toString(), isCurrent,
             { operation, parameters, receive ->
                 if (operation == "b36-list") {
                     listMedia(connection, candidates, token, isCurrent, documentsById, receive)
                 } else {
-                    val document = documentsById[parameters.optString("id")]
+                    val id = parameters.optString("id")
+                    val document = documentsById[id]
                     if (document == null || !isCurrent()) receive(null)
                     else connection.request(document, operation, parameters) { reply ->
-                        receive(reply?.takeIf { isCurrent() && it.optBoolean("ok") })
+                        val live = reply?.takeIf { isCurrent() && it.optBoolean("ok") }
+                        if (operation == "b36-size") downloadSize(live)?.let { sizes[id] = it }
+                        receive(live)
                         true
                     }
                 }
             }, { parameters, details, authorized, destination ->
-                val document = documentsById[parameters.optString("id")]
+                val id = parameters.optString("id")
+                val document = documentsById[id]
                 if (document != null && connection.contains(document) && authorized()) {
-                    download(connection, document, parameters, details, authorized, destination)
+                    download(connection, document, parameters, details, sizes[id], authorized, destination)
                 }
+            }, question = {
+                if (isCurrent()) (browser.parent as? org.lemma.browser.shell.companion.CompanionBrowser)
+                    ?.copyQuestion(owner.tab) else null
             }), momentOnly)
         return true
     }
@@ -153,32 +163,61 @@ class MediaSaveAttachment @JvmOverloads constructor(
         document: MediaDocumentConnection.Document,
         parameters: JSONObject,
         details: MediaDownloadDetails,
+        directSize: Long?,
         authorized: () -> Boolean,
         destination: (URI) -> Boolean,
     ) {
         val documentAddress = document.address
-        val current = { connection.contains(document) && document.address == documentAddress && authorized() }
+        val keys = document.keyPermissionRevision
+        val preferences = BrowserChromePreferences(activity)
+        val line = preferences.lineLook
+        val current = {
+            connection.contains(document) && document.address == documentAddress && authorized() &&
+                (!line || preferences.lineLook && document.keyPermissionRevision == keys)
+        }
         val offered = parameters.has("index")
-        var request = -1L
-        val transfer = MediaDownloadTransfer(activity, disk, details, offered, current, destination,
-            { connection.send(document, it) }) { response ->
-            connection.forget(request)
-            if (response != null) downloads.offer(response, details, current) { ready ->
-                confirmLiveMedia(connection, document, parameters, current, ready)
+        fun revalidate(ready: (Boolean) -> Unit) {
+            confirmLiveMedia(connection, document, parameters, details.soundOnly, current, ready)
+        }
+        val gate = if (line) mediaWifiGate(activity, details, current, ::revalidate) else null
+        admission?.close()
+        admission = gate
+        fun failed() {
+            if (!current() || gate?.cancelled == true) return
+            if (gate?.waited == true) controller.failedWait(details.title) else unavailable()
+        }
+        fun start(approved: Boolean) {
+            if (!current() || gate !== admission) return
+            if (!approved) {
+                admission = null
+                failed()
+                return
             }
-            else if (current()) unavailable()
+            var request = -1L
+            val transfer = MediaDownloadTransfer(activity, disk, details, offered, current, destination,
+                gate, { connection.send(document, it) }) { response ->
+                connection.forget(request)
+                if (admission === gate) admission = null
+                if (response != null) downloads.offer(response, details, current, ::revalidate)
+                else failed()
+            }
+            if (gate != null) parameters.put("wifiGate", true)
+            request = connection.request(document, if (offered) "b36-site-download" else "b36-download", parameters,
+                timeoutMs = 0L) { reply ->
+                if (reply == null) { transfer.cancel(); true } else transfer.receive(reply)
+            }
+            transfer.awaitFirstReply(request)
         }
-        request = connection.request(document, if (offered) "b36-site-download" else "b36-download", parameters,
-            timeoutMs = 0L) { reply ->
-            if (reply == null) { transfer.cancel(); true } else transfer.receive(reply)
-        }
-        transfer.awaitFirstReply(request)
+        // An offered link can point to a different file. Its own response is checked before accepting content.
+        if (gate != null && !offered && directSize != null) gate.admit(directSize, 0, { true }, ::start)
+        else start(true)
     }
 
     private fun confirmLiveMedia(
         connection: MediaDocumentConnection,
         document: MediaDocumentConnection.Document,
         parameters: JSONObject,
+        soundOnly: Boolean,
         current: () -> Boolean,
         ready: (Boolean) -> Unit,
     ) {
@@ -191,6 +230,7 @@ class MediaSaveAttachment @JvmOverloads constructor(
             val media = reply?.takeIf { it.optBoolean("ok") }?.optJSONObject("media")
             ready(current() && document.keyPermissionRevision == beforeCheck && media != null &&
                 media.optString("kind") == "DIRECT_FILE" && media.optString("id") == id && media.optString("source") == source &&
+                (!soundOnly || media.optString("type") == "video") &&
                 media.optString("licence") == parameters.optString("licence") &&
                 (index < 0 || media.optJSONArray("links")?.optString(index) == parameters.optString("address")))
             true
@@ -270,12 +310,15 @@ class MediaSaveAttachment @JvmOverloads constructor(
 
     private fun invalidate() {
         flow++
+        admission?.close()
+        admission = null
         controller.dismiss()
         downloads.cancel()
     }
 
     private fun update() {
         if (closed) return
+        admission?.changed()
         val owner = selection()
         if (owner?.session !== active) {
             beginFlow()

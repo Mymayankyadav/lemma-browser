@@ -16,51 +16,11 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.lemma.browser.shell.chrome.V12Sheet
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.chrome.v12Px
 import org.lemma.browser.shell.chrome.v12Text
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
-
-/**
- * B43 · the text selection bar of frame v9-b08: an inverse card (radius 12) with the actions four to a row, 13.5 text,
- * Ask in the accent, a faint line between the rows. Every action stays one tap away: the frame's "···" overflow is not
- * used, so Define, Share and Select all (and any extension row) follow Make a card in further cells.
- */
-internal object V12SelectionBar {
-    const val WIDTH = 330
-    const val COLUMNS = 4
-    const val CELL = 44
-    const val RADIUS = 12
-    const val ELEVATION = 6
-    const val TEXT_SP = 13.5f
-
-    /** The frame's snackbar colours: dark by day, light at night, with the accent of each for Ask. */
-    data class Colors(val fill: Int, val text: Int, val ask: Int)
-
-    val DAY = Colors(0xFF2B2A28.toInt(), 0xFFF5F3EF.toInt(), 0xFFE993B2.toInt())
-    val NIGHT = Colors(0xFFF2EFE7.toInt(), 0xFF1D1D1B.toInt(), 0xFFA8476D.toInt())
-
-    /** rgb(128 128 128 / 30 %), the frame's line between the rows. */
-    const val DIVIDER = 0x4D808080
-
-    fun colors(night: Boolean): Colors = if (night) NIGHT else DAY
-
-    /** The frame's order: Copy, Search, Ask, Explain, then Translate, Highlight, Make a card; the rest keep theirs. */
-    private val frameOrder = listOf(
-        MenuIds.SelectionCopy, MenuIds.SelectionSearch, MenuIds.SelectionAsk, MenuIds.SelectionExplain,
-        MenuIds.SelectionTranslate, MenuIds.Highlight, MenuIds.MakeCard,
-    )
-
-    fun order(ids: List<String>): List<String> =
-        ids.sortedBy { id -> frameOrder.indexOf(id).let { if (it < 0) frameOrder.size else it } }
-
-    fun rows(ids: List<String>): List<List<String>> = order(ids).chunked(COLUMNS)
-
-    /** The bar's width: the frame's 330, never wider than the page leaves. */
-    fun width(available: Int, density: Float): Int {
-        val frame = (WIDTH * density).toInt()
-        return if (available <= 0) frame else minOf(frame, available)
-    }
-}
 
 /**
  * B43: dresses [this] selection toolbar as the v12 bar and returns its grid, or null (and changes nothing) when the
@@ -71,7 +31,9 @@ internal fun HorizontalScrollView.v12SelectionBar(
     available: Int,
     perform: (MenuAction) -> Unit,
 ): View? {
-    if (!BrowserChromePreferences(context).v12Look) return null
+    val preferences = BrowserChromePreferences(context)
+    if (!preferences.v12Look) return null
+    if (preferences.lineLook) return lineSelection(actions, available, perform)
     val colors = V12SelectionBar.colors(V12Sheet.night(context))
     background = GradientDrawable().apply {
         setColor(colors.fill)
@@ -145,4 +107,62 @@ internal fun TextView.v12InverseCell(accent: Boolean = false) {
     setPadding(context.v12Px(12), context.v12Px(8), context.v12Px(12), context.v12Px(8))
     background = RippleDrawable(ColorStateList.valueOf((colors.text and 0x00FFFFFF) or 0x1F000000), null,
         ColorDrawable(Color.WHITE))
+}
+
+private fun HorizontalScrollView.lineSelection(
+    actions: List<MenuAction>, available: Int, perform: (MenuAction) -> Unit,
+): View {
+    background = context.lineShape(LineFill.sea, 22)
+    clipToOutline = true
+    val row = LinearLayout(context).apply {
+        layoutParams = FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT)
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    val ordered = listOf(MenuIds.SelectionExplain, MenuIds.MakeCard, MenuIds.Highlight,
+        MenuIds.SelectionCopy, MenuIds.SelectionTranslate)
+    val direct = ordered.mapNotNull { id -> actions.find { it.id == id } }
+    val overflow = actions.filterNot { it.id in ordered }
+    fun render(more: Boolean) {
+        row.removeAllViews()
+        val items = if (more || direct.isEmpty()) overflow else direct
+        val toggle = overflow.isNotEmpty() && direct.isNotEmpty()
+        val count = (items.size + if (toggle) 1 else 0).coerceAtLeast(1)
+        val cell = maxOf(available / count, context.lineDp(if (context.lineLarge) 98 else 60))
+        fun add(label: String, sign: Int, primary: Boolean, tap: () -> Unit) {
+            val ink = if (primary) LineWords.onGold else LineWords.white
+            val choice = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                minimumWidth = cell
+                minimumHeight = context.lineDp(62)
+                if (primary) background = context.lineShape(LineFill.marigold, 18)
+                addView(context.lineIcon(sign, if (primary) 24 else 22, ink))
+                addView(context.lineWords(label, LineType(16f, 20f, 600), ink).apply { gravity = Gravity.CENTER })
+                lineBox(label)
+                setOnClickListener { tap() }
+            }
+            row.addView(choice)
+        }
+        if (more) add(context.getString(Signs.string.line_back), Signs.drawable.line_icon_back, false) { render(false) }
+        for (action in items) {
+            val (name, sign) = when (action.id) {
+                MenuIds.SelectionExplain -> R.string.line_explain to Signs.drawable.line_icon_chat
+                MenuIds.MakeCard -> R.string.line_card to Signs.drawable.line_icon_cards
+                MenuIds.Highlight -> R.string.line_note to Signs.drawable.line_icon_pencil
+                MenuIds.SelectionCopy -> R.string.line_context_copy to Signs.drawable.line_icon_copy
+                MenuIds.SelectionTranslate -> R.string.line_menu_page_translate to Signs.drawable.line_icon_translate
+                MenuIds.SelectionShare -> R.string.line_share to Signs.drawable.line_icon_share
+                else -> 0 to Signs.drawable.line_icon_more
+            }
+            add(if (name == 0) action.label else context.getString(name), sign, action.id == MenuIds.SelectionExplain) {
+                perform(action)
+            }
+        }
+        if (!more && toggle) add(context.getString(R.string.line_menu_more_tools), Signs.drawable.line_icon_more, false) {
+            render(true)
+        }
+        scrollTo(0, 0)
+    }
+    render(false)
+    return row
 }

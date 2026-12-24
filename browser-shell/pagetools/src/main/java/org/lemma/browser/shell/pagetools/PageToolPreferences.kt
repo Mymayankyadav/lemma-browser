@@ -2,6 +2,7 @@
 package org.lemma.browser.shell.pagetools
 
 import android.content.Context
+import org.lemma.browser.shell.history.AppearanceClear
 import org.mozilla.geckoview.GeckoRuntime
 
 /** SharedPreferences contract for Settings › Browser. Model entries are "language=bytes" or "source:target=bytes". */
@@ -48,6 +49,11 @@ internal class PageToolSettings(context: Context, private val privateMode: Boole
         default = { readBrowserPreference(prefs.all, PageToolPreferences.DEFAULT_ZOOM, 100) },
     )
 
+    fun documentStyle(sessionPrivate: Boolean) = DocumentStyle(privateMode || sessionPrivate, zoom::at,
+        read = { site -> prefs.all[AppearanceClear.STYLE + site] as? String },
+        write = { site, value -> prefs.edit().putString(AppearanceClear.STYLE + site, value).apply() },
+    )
+
     fun values(key: String): Set<String> =
         sessionSets[key] ?: if (privateMode && key == PageToolPreferences.ALLOWED_PAIRS) emptySet()
         else prefs.getStringSet(key, emptySet()).orEmpty()
@@ -60,9 +66,9 @@ internal class PageToolSettings(context: Context, private val privateMode: Boole
     }
 }
 
-internal fun applyPageZoom(runtime: GeckoRuntime, context: Context, settings: PageToolSettings, url: String?) {
+internal fun applyPageZoom(runtime: GeckoRuntime, context: Context, settings: PageToolSettings, url: String?, percent: Int = settings.zoom.at(url)) {
     val engine = runtime.settings
-    val factor = settings.zoom.at(url) / 100f * context.resources.configuration.fontScale
+    val factor = percent / 100f * context.resources.configuration.fontScale
     if (engine.automaticFontSizeAdjustment) engine.setAutomaticFontSizeAdjustment(false)
     if (engine.fontSizeFactor != factor) engine.setFontSizeFactor(factor)
     if (engine.forceUserScalableEnabled != settings.forceZoom) engine.setForceUserScalableEnabled(settings.forceZoom)

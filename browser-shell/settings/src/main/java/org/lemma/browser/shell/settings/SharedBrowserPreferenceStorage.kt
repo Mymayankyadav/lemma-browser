@@ -22,6 +22,10 @@ internal class SharedBrowserPreferenceStorage(
     private val chrome: BrowserPreferenceStorage,
     private val tabs: SharedTabPreferenceFile,
     private val deviceIsSecure: () -> Boolean,
+    private val lineLook: () -> Boolean = {
+        chrome.readValue(BrowserChromePreferences.KEY_V12_LOOK) == true &&
+            chrome.readValue(BrowserChromePreferences.KEY_LINE_LOOK) == true
+    },
 ) : BrowserPreferenceStorage {
     override val privateTabLockAvailable: Boolean get() = deviceIsSecure()
 
@@ -45,9 +49,12 @@ internal class SharedBrowserPreferenceStorage(
         return sharedKeys.associate { key -> key.id to previous[key.storageId] }.filterValues { it != null }
     }
 
+    private fun effectiveTab(name: String, raw: String?): String? =
+        if (raw == null && name == BrowserPreferences.InactiveTabsDays.storageId && lineLook()) "21" else raw
+
     override fun readValue(name: String): Any? = when {
         name in chromeKeys -> decodeChrome(name, chrome.read())
-        name in tabKeys -> tabs.read().getProperty(tabKeys.getValue(name))
+        name in tabKeys -> effectiveTab(name, tabs.read().getProperty(tabKeys.getValue(name)))
         else -> browser.readValue(name)
     }
 
@@ -106,7 +113,7 @@ internal class SharedBrowserPreferenceStorage(
         var expected: String? = null
         val changed = tabs.change { saved ->
             before = saved.getProperty(property)
-            val value = replacement(before) ?: return@change false
+            val value = replacement(effectiveTab(name, before)) ?: return@change false
             if (name == lockName && value == true && !privateTabLockAvailable) {
                 throw IOException("Private tab locking requires an Android screen lock")
             }
@@ -136,6 +143,7 @@ internal class SharedBrowserPreferenceStorage(
         val chromeKeys = mapOf(
             BrowserPreferences.AddressBar.storageId to listOf(BrowserChromePreferences.KEY_ADDRESS_BAR_POSITION),
             BrowserPreferences.ToolbarShortcut.storageId to listOf(BrowserChromePreferences.KEY_TOOLBAR_SHORTCUT),
+            BrowserPreferences.LineToolbarShortcut.storageId to listOf(BrowserChromePreferences.KEY_LINE_TOOLBAR_SHORTCUT),
             BrowserPreferences.SearchSuggestions.storageId to listOf(BrowserChromePreferences.KEY_SEARCH_SUGGESTIONS),
             searchName to listOf(engine, template),
             shortcutsName to listOf(NewTabPreferences.SHORTCUTS_KEY),

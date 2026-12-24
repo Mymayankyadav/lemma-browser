@@ -60,9 +60,15 @@ class ClassifiedDrivePolicy(
         val action = classifier.classify(context)
         action.restriction()?.let { return it }
         val target = context.target
-        if (context.step.kind == StepKind.CLICK && target?.editsFieldOnClick() == true &&
+        val kind = context.step.kind
+        // B48: a tap at a point is a click on the element under it, so it takes every click branch below.
+        // A drag, a key and a wait take none of the request branches: they are classified above and then
+        // judged by the base policy, which hands them nothing a click could not be given.
+        val clickLike = kind == StepKind.CLICK || kind == StepKind.POINT_TAP
+        if ((clickLike || kind == StepKind.POINT_DRAG) && target?.editsFieldOnClick() == true &&
             (action != ClassifiedAction.EDIT || target.formMethod != null || context.capturedScriptWrite)
         ) return StepPermission.Block
+        if (!clickLike && (context.capturedScriptWrite || action == ClassifiedAction.CART)) return StepPermission.Block
         if (context.capturedScriptWrite) {
             val destination = context.destination ?: return StepPermission.Block
             val captured = target ?: return StepPermission.Block
@@ -74,7 +80,7 @@ class ClassifiedDrivePolicy(
         }
         passkeyPolicies[action]?.let { return it.evaluate(context) }
         var discoverCart = false
-        if (context.step.kind == StepKind.CLICK && target != null && target.formMethod == null &&
+        if (clickLike && target != null && target.formMethod == null &&
             target.requestMethod == null && target.destination == null && context.destination == null
         ) {
             expectedScriptWrite(context)?.let { endpoint ->
@@ -94,16 +100,12 @@ class ClassifiedDrivePolicy(
         return if (action == ClassifiedAction.CART) askForCart(context, captureLiveWrite = discoverCart) else base.evaluate(context)
     }
 
-    private fun ClassifiedAction.restriction(): StepPermission? = handoff() ?: when (this) {
-        ClassifiedAction.EXTERNAL, ClassifiedAction.UPLOAD, ClassifiedAction.ACCOUNT_CHANGE -> StepPermission.Block
-        else -> null
-    }
-
     private fun askForCart(
         context: StepContext, plannedEndpoint: RequestEndpoint? = null, captureLiveWrite: Boolean = false,
     ): StepPermission {
         val target = context.target
-        if (context.step.kind != StepKind.CLICK || target?.previewComplete != true) return StepPermission.Block
+        if (context.step.kind != StepKind.CLICK && context.step.kind != StepKind.POINT_TAP ||
+            target?.previewComplete != true) return StepPermission.Block
         val capturedMethod = target.requestMethod
         val expected = when {
             target.formMethod != null -> null
@@ -127,7 +129,11 @@ class ClassifiedDrivePolicy(
         val destination = (expected?.uri ?: context.destination ?: target.destination)?.let {
             it.ruleOrigin() ?: return StepPermission.Block
         }
-        for (origin in listOfNotNull(source, destination).distinct()) {
+        val frame = target.frameOrigin?.let { Origin.parse(it) ?: return StepPermission.Block }
+        val ancestors = target.frameAncestors.map { Origin.parse(it) ?: return StepPermission.Block }
+        // As in DriveRulePolicy, only an authenticated native frame form can enter the request gate.
+        if (frame != null && (target.frameReceiver == null || target.formMethod == null)) return StepPermission.Block
+        for (origin in (listOfNotNull(source, frame, destination) + ancestors).distinct()) {
             val rules = inputs(origin, ActionClass.FORM_SUBMIT) ?: return StepPermission.Block
             if (rules.request.origin != origin || rules.request.action != ActionClass.FORM_SUBMIT) return StepPermission.Block
             when (engine.evaluate(rules.request, rules.site, rules.session, rules.relaxation)) {
@@ -138,4 +144,38 @@ class ClassifiedDrivePolicy(
         return StepPermission.Ask(awaitRequest = target.formMethod != null || expected != null || captureLiveWrite,
             expectedWrite = expected.takeUnless { captureLiveWrite }, captureLiveWrite = captureLiveWrite)
     }
+}
+
+/** The steps that can activate the control they name. Typing and selecting only change a field, but a slider acts on any. */
+private val activatingSteps = setOf(StepKind.CLICK, StepKind.POINT_TAP, StepKind.POINT_DRAG, StepKind.KEY)
+
+private fun StepContext.activates() = target != null &&
+    (step.kind in activatingSteps || target.role.equals("slider", ignoreCase = true))
+
+/**
+ * Orders and payments are the Owner's own on every entry of a Drive seat: the step ends in the hand-off, whatever the
+ * host's rules, target classifier or enrolled approval key would permit. Where [reviewed] is true the page review's
+ * other hand-offs hold for the step's target too.
+ */
+internal fun DrivePolicy.withOwnerActions(
+    classifier: DriveClassifier = DriveClassifier(), reviewed: () -> Boolean = { false },
+): DrivePolicy {
+    val host = this
+    return DrivePolicy { context ->
+        val permission = host.evaluate(context)
+        if (permission.approvable() && context.activates()) {
+            classifier.ownerAction(context, permission, reviewed())?.handoff() ?: permission
+        } else permission
+    }
+}
+
+private fun StepPermission.approvable() = this == StepPermission.Allow || this is StepPermission.AllowRequest ||
+    this is StepPermission.Ask || this is StepPermission.Passkey
+
+private fun DriveClassifier.ownerAction(
+    context: StepContext, permission: StepPermission, reviewed: Boolean,
+): ClassifiedAction? {
+    if (permission is StepPermission.Passkey && permission.requirement.action == ActionClass.ORDER) return ClassifiedAction.ORDER
+    val kept = context.target?.unproved?.cleared == false || context.target?.reached?.unproved?.cleared == false
+    return classify(context).takeIf { reviewed || kept || it == ClassifiedAction.ORDER || it == ClassifiedAction.PAYMENT }
 }

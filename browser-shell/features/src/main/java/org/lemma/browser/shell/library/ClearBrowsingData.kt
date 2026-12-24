@@ -74,6 +74,9 @@ class ClearBrowsingData(
         ClearDataType.SITE_PERMISSIONS to ClearDataOperation { _, done -> storage.clear(ClearDataType.SITE_PERMISSIONS, done) },
     ), now)
 
+    internal fun clearWindow(range: ClearDataRange, window: ClearDataWindow, types: Set<ClearDataType>,
+        finished: (Result<ClearDataResult>) -> Unit) = engine.clearWindow(range, window, types, finished)
+
     fun clearData(range: ClearDataRange, types: Set<ClearDataType>, finished: (Result<ClearDataResult>) -> Unit) =
         engine.clearData(range, types, finished)
 }

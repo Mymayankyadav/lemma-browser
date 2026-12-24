@@ -95,3 +95,6 @@ data class MiniCompanionRequest(
 fun interface MiniCompanion {
     fun create(activity: Activity, request: MiniCompanionRequest): View
 }
+
+internal data class SidePage(val page: MiniTabPresentation, val forward: Boolean, val failed: Boolean)
+internal enum class SideAction { EDIT, BACK, FORWARD, RELOAD, MENU, SHARE }

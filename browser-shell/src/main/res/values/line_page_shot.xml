@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="shot_discard">Throw it away</string>
+    <string name="shot_screen">The screen</string>
+    <string name="shot_all">All of it</string>
+    <string name="shot_part">This part</string>
+    <string name="shot_cover">Cover numbers and addresses</string>
+    <string name="shot_nothing">Nothing to cover on this page</string>
+    <plurals name="shot_covers">
+        <item quantity="one">Covers %1$d place</item>
+        <item quantity="other">Covers %1$d places</item>
+    </plurals>
+    <string name="shot_draw">Draw</string>
+    <string name="shot_share">Share or keep</string>
+</resources>

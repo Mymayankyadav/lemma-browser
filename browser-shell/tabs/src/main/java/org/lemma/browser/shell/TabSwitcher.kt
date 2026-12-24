@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell
 
+import org.lemma.browser.shell.newtab.LineTask
+
 import org.lemma.browser.shell.chrome.v12PopupContext
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.approvals.look.Way
 import org.lemma.browser.shell.chrome.V12AlertBuilder
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12IconDrawable
@@ -48,6 +52,8 @@ import android.widget.TextView
 import org.lemma.browser.shell.TabSwitcherIcon.*
 import org.lemma.browser.shell.chrome.v12SheetDialog
 import org.lemma.browser.shell.chrome.v12Hairline
+import org.lemma.browser.shell.window.SharedTabKey
+import org.lemma.browser.shell.window.placeBetween
 
 internal class TabSwitcher(
     private val activity: Activity,
@@ -65,12 +71,19 @@ internal class TabSwitcher(
     )
 
     interface Host {
+        val secondPage: String? get() = null
+        fun openerByTab(): Map<String, String> = emptyMap()
+        val liveTask: LineTask? get() = null
+        fun openTask(task: LineTask) = Unit
+        fun soundingIds(): Set<String> = emptySet()
+        fun loadedMentions(tabId: String, prefix: String): Int = 0
         val privateAvailable: Boolean
         val sendToWebAvailable: Boolean
         fun switchProfile()
         fun open(id: String)
         fun newTab()
         fun close(ids: List<String>, label: Int = R.string.switcher_tab_closed)
+        fun closeAll()
         fun closeGroup(id: String)
         fun restore(entry: ClosedTabs)
         fun change(action: () -> Unit)
@@ -82,9 +95,48 @@ internal class TabSwitcher(
         fun sendToWeb(tabs: List<ManualTab>)
         fun settings()
         fun presentation(tab: ManualTab): Presentation
+
+        /** B60: both windows' tabs stand in one list. Off, each window lists only its own. */
+        val oneList: Boolean get() = false
+        val sharedTiles: List<SharedTile> get() = emptyList()
+        val sharedTitles: Map<SharedTabKey, String> get() = emptyMap()
+        fun reference(id: String): String = id
+        /** The references of both windows' tabs, as they stand in the one list. */
+        fun sharedOrder(): List<String> = emptyList()
+        fun openShared(tab: SharedTabKey) = Unit
+        fun closeShared(tab: SharedTabKey) = Unit
+        fun places(): List<Way>? = null
+        fun openPlace(way: Way) = Unit
+        fun openAddress(address: String) = Unit
+        fun submit(words: String) = Unit
+        fun searchStars(words: String, answer: (List<Pair<String, String>>) -> Unit) = Unit
+        fun addInGroup(id: String) = Unit
+        fun lockPrivateNow() = Unit
+        fun destination(route: String) = Unit
     }
 
     private val style = TabSwitcherStyle(context, privateMode)
+    private var pages: LinePages? = null
+    private var tabletList = false
+
+    fun tablet(enabled: Boolean) {
+        if (tabletList == enabled) return
+        tabletList = enabled
+        pages?.tablet(enabled)
+    }
+
+    fun lineUndo(entry: ClosedTabs?) { pages?.undo(entry) }
+
+    private fun detachPages() {
+        pages?.let { it.release(); removeView(it) }
+        pages = null
+        header.visibility = VISIBLE
+        scroll.visibility = VISIBLE
+    }
+    /** B60: one list for both windows, so both draw it in the same places. Only colours differ then. */
+    private val oneList: Boolean get() = style.isV12 && host.oneList
+    /** The Private window's own layout, for a host that keeps two lists. */
+    private val privateLayout: Boolean get() = privateMode && !oneList
 
     /** B43 (v9-b03): the v12 detail bar's Back leaves the switcher for the page it came from. */
     var onBack: (() -> Unit)? = null
@@ -110,6 +162,7 @@ internal class TabSwitcher(
     private var groupedTabIds = emptySet<String>()
     private val previews = mutableMapOf<String, MutableList<ImageView>>()
     private val favicons = mutableMapOf<String, MutableList<FrameLayout>>()
+    private val sharedCards = mutableListOf<SharedTabCard>()
     private val redrawWhenIdle = Runnable { if (dirty && visibility == VISIBLE) refresh() }
 
     init {
@@ -162,12 +215,13 @@ internal class TabSwitcher(
     fun show() {
         if (visibility == VISIBLE) return
         visibility = VISIBLE
-        styleHeader()
+        if (!BrowserChromePreferences(activity).lineLook) styleHeader()
         refresh()
         requestFocus()
     }
 
     fun hide() {
+        if (pages != null) detachPages()
         dismissMenus()
         closeCitedPages()
         hideKeyboard()
@@ -183,6 +237,7 @@ internal class TabSwitcher(
         scroll.cards.clear()
         previews.clear()
         favicons.clear()
+        sharedCards.clear()
         header.removeAllViews()
         searchField = null
         selectionCount = null
@@ -191,6 +246,7 @@ internal class TabSwitcher(
     }
 
     fun onBackPressed(): Boolean {
+        pages?.let { return it.back() }
         if (citedPagePicker != null) {
             closeCitedPages()
         } else if (selecting) {
@@ -208,12 +264,24 @@ internal class TabSwitcher(
         if (visibility != VISIBLE) return
         dismissMenus()
         scroll.reset()
-        styleHeader()
+        if (pages == null) styleHeader()
         refresh()
     }
 
     fun refresh() {
         if (visibility != VISIBLE) return
+        if (BrowserChromePreferences(activity).lineLook) {
+            val current = pages ?: LinePages(activity, privateMode, preferences, tabs, host) { onBack?.invoke() }.also {
+                header.visibility = GONE
+                scroll.visibility = GONE
+                pages = it
+                addView(it, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            }
+            current.tablet(tabletList)
+            current.drawPages()
+            return
+        }
+        if (pages != null) { detachPages(); styleHeader() }
         if (scroll.isTracking || popup != null || dialog != null) {
             dirty = true
             return
@@ -232,6 +300,7 @@ internal class TabSwitcher(
         content.removeAllViews()
         previews.clear()
         favicons.clear()
+        sharedCards.clear()
 
         val visible = if (query.isBlank()) all else all.filter(::matchesQuery)
         val pinned = visible.filter(ManualTab::pinned)
@@ -256,12 +325,19 @@ internal class TabSwitcher(
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val compact = listMode || (style.isV12 && searchMode)
         val columns = if (compact) 1 else if (landscape || (style.isV12 && resources.configuration.screenWidthDp >= 600)) 3 else 2
-        val items = if (!groupsEnabled || selecting || query.isNotBlank() || (style.isV12 && searchMode)) {
-            active.map { tabCard(it, compact = compact) }
+        val blocks = if (!groupsEnabled || selecting || query.isNotBlank() || (style.isV12 && searchMode)) {
+            active.map { setOf(it.id) to listOf(tabCard(it, compact = compact)) }
         } else {
             cardsWithGroups(active, visibleTabGroups(tabs.snapshot.groups, active, all))
         }
-        val showAddTile = style.isV12 && (privateMode || wideCards) && !selecting && !searchMode && !listMode &&
+        // Selecting and finding work on this window's own tabs only.
+        val others = if (oneList && !selecting && !searchMode) host.sharedTiles else emptyList()
+        val items = if (others.isEmpty()) blocks.flatMap { it.second } else {
+            val titles = host.sharedTitles
+            placeBetween(host.sharedOrder(), blocks.map { (ids, views) -> ids.mapTo(mutableSetOf(), host::reference) to views },
+                others.associate { it.key.ref to listOf(sharedCard(it, titles[it.key], compact)) }).flatten()
+        }
+        val showAddTile = style.isV12 && (privateLayout || wideCards) && !selecting && !searchMode && !listMode &&
             all.size < MAX_TABS
         if (inlineSearch) sectionHeading(context.getString(R.string.b47f_matching_tabs, active.size))
         addCards(if (showAddTile) items + addTabTile() else items, columns)
@@ -279,7 +355,24 @@ internal class TabSwitcher(
             }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         if (recent.isNotEmpty()) addInlineRecentlyClosed(recent)
+        if (oneList && !selecting && !searchMode && (privateMode || others.isNotEmpty())) {
+            content.addView(style.text(context.getString(R.string.b46_private_activity_note), 13f, style.secondary).apply {
+                gravity = Gravity.CENTER
+                setPadding(style.dp(8), style.dp(8), style.dp(8), style.dp(8))
+            }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
         if (oldScroll != 0) post { if (visibility == VISIBLE) scroll.scrollTo(0, oldScroll) }
+    }
+
+    private fun sharedCard(tile: SharedTile, title: String?, compact: Boolean): View =
+        SharedTabCard(context, style, tile, title, compact, previewHeight, { host.openShared(tile.key) }) {
+            host.closeShared(tile.key)
+        }.also(sharedCards::add)
+
+    /** Changes the live labels at once, also while a finger or a menu holds the list's own redraw. */
+    fun showOtherTitles(titles: Map<SharedTabKey, String>) {
+        pages?.showTitles(titles)
+        sharedCards.forEach { it.showTitle(titles[it.key]) }
     }
 
     fun updatePreview(id: String, frame: Bitmap?) {
@@ -304,7 +397,7 @@ internal class TabSwitcher(
         header.removeAllViews()
         val edge = if (style.isV12) 0 else style.dp(4)
         header.setPadding(edge, 0, edge, 0)
-        val inset = style.dp(if (wideCards) 32 else if (style.isV12 && privateMode) 16 else 12)
+        val inset = style.dp(if (wideCards) 32 else if (style.isV12 && privateLayout) 16 else 12)
         content.setPadding(inset, style.dp(8), inset, style.dp(12))
         selectionCount = null
         selectionMenu = null
@@ -327,7 +420,7 @@ internal class TabSwitcher(
                 header.addView(wideProfileHeading(), LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
                     setMargins(inset, style.dp(20), inset, style.dp(8))
                 })
-            } else if (privateMode) {
+            } else if (privateLayout) {
                 header.addView(style.text(context.getString(R.string.b46_private_activity_note), 14f, style.secondary),
                     LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
                         setMargins(style.dp(16), style.dp(16), style.dp(16), style.dp(16))
@@ -335,7 +428,7 @@ internal class TabSwitcher(
             }
             // v9-b03: compact in Personal; native-private-tabs: full-width bordered pair.
             header.addView(profilePicker(),
-                LayoutParams(if (privateMode || wideCards) MATCH_PARENT else WRAP_CONTENT, WRAP_CONTENT).apply {
+                LayoutParams(if (privateLayout || wideCards) MATCH_PARENT else WRAP_CONTENT, WRAP_CONTENT).apply {
                     setMargins(if (wideCards) inset else style.dp(16), style.dp(8),
                         if (wideCards) inset else style.dp(16), style.dp(4))
                 })
@@ -373,8 +466,8 @@ internal class TabSwitcher(
      */
     private fun v12DetailBar(controls: LinearLayout) {
         controls.addView(icon(BACK, R.string.b43_tab_switcher_back) { onBack?.invoke() }, touch())
-        controls.addView(v12TitleBlock(context.getString(if (privateMode) R.string.private_tabs else R.string.b43_tab_switcher_title)), weighted())
-        if (!privateMode) {
+        controls.addView(v12TitleBlock(context.getString(if (privateLayout) R.string.private_tabs else R.string.b43_tab_switcher_title)), weighted())
+        if (!privateLayout) {
             controls.addView(icon(SEARCH, R.string.switcher_search, R.id.tab_switcher_search) { showSearch(true) }, touch())
             controls.addView(icon(ADD, R.string.new_tab, R.id.tab_switcher_add) { host.newTab() }.also { canAdd = it }, touch())
         }
@@ -385,7 +478,8 @@ internal class TabSwitcher(
         gravity = Gravity.CENTER_VERTICAL
         addView(LinearLayout(context).apply {
             orientation = VERTICAL
-            if (!privateMode) addView(style.text(context.getString(R.string.personal_tabs), 38f).apply {
+            if (!privateLayout) addView(style.text(context.getString(
+                if (privateMode) R.string.private_tabs else R.string.personal_tabs), 38f).apply {
                 typeface = Typeface.SERIF
             })
             addView(style.text(context.getString(if (privateMode) R.string.b46_private_activity_note
@@ -432,11 +526,11 @@ internal class TabSwitcher(
 
     private fun profilePicker() = LinearLayout(context).apply {
         gravity = Gravity.CENTER_VERTICAL
-        background = if (style.isV12 && (privateMode || wideCards))
+        background = if (style.isV12 && (privateLayout || wideCards))
             style.surface(if (privateMode) style.accentSoft else style.sunk, radius = 12, line = style.border)
             else style.surface(style.sunk, radius = 24)
         if (style.isV12) setPadding(style.dp(4), style.dp(4), style.dp(4), style.dp(4))
-        if (style.isV12 && !privateMode && !wideCards) {
+        if (style.isV12 && !privateLayout && !wideCards) {
             addView(profileButton(false), LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
             addView(profileButton(true), LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         } else {
@@ -460,12 +554,12 @@ internal class TabSwitcher(
             isEnabled = active || !isPrivate || host.privateAvailable
             background = style.ripple(
                 when {
-                    style.isV12 && active -> style.surface(style.card, radius = if (privateMode || wideCards) 9 else 20)
+                    style.isV12 && active -> style.surface(style.card, radius = if (privateLayout || wideCards) 9 else 20)
                     active && isPrivate -> style.surface(style.purpleSoft, radius = 24)
                     active -> style.surface(style.card, radius = 24)
                     else -> null
                 },
-                radius = if (style.isV12 && (privateMode || wideCards)) 9 else 24,
+                radius = if (style.isV12 && (privateLayout || wideCards)) 9 else 24,
             )
             if (style.isV12) {
                 stateListAnimator = null
@@ -473,9 +567,9 @@ internal class TabSwitcher(
                 minHeight = style.dp(48)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             }
-            setPadding(style.dp(if (style.isV12 && !privateMode) 14 else 3), style.dp(3),
-                style.dp(if (style.isV12 && !privateMode) 14 else 3), style.dp(3))
-            if (style.isV12 && (privateMode || wideCards)) {
+            setPadding(style.dp(if (style.isV12 && !privateLayout) 14 else 3), style.dp(3),
+                style.dp(if (style.isV12 && !privateLayout) 14 else 3), style.dp(3))
+            if (style.isV12 && (privateLayout || wideCards)) {
                 setCompoundDrawablesRelativeWithIntrinsicBounds(
                     style.drawIcon(if (isPrivate) TabSwitcherIcon.EYE_OFF else TabSwitcherIcon.GLOBE,
                         if (active) style.ink else style.secondary, 16), null, null, null)
@@ -580,12 +674,14 @@ internal class TabSwitcher(
         val count = tabs.snapshot.tabs.size
         val choices = mutableListOf(
             Choice(R.string.switcher_select, enabled = count > 0) { selectMode(true) },
-            Choice(R.string.switcher_close_all, enabled = count > 0) {
-                host.close(tabs.snapshot.tabs.map(ManualTab::id), R.string.switcher_tabs_closed)
-            },
+            Choice(when {
+                !oneList -> R.string.switcher_close_all
+                privateMode -> R.string.b60_close_all_private
+                else -> R.string.b60_close_all_personal
+            }, enabled = count > 0, action = host::closeAll),
             Choice(R.string.switcher_groups) { showGroups(anchor) },
         )
-        if (style.isV12 && privateMode) {
+        if (style.isV12 && privateLayout) {
             choices.add(0, Choice(R.string.switcher_search) { showSearch(true) })
             choices.add(1, Choice(R.string.browser_new_private_tab, enabled = count < MAX_TABS) { host.newTab() })
         }
@@ -969,24 +1065,27 @@ internal class TabSwitcher(
         }
     }
 
-    private fun cardsWithGroups(active: List<ManualTab>, visible: Map<TabGroup, List<ManualTab>>): List<View> = buildList {
+    /** Each block is one tab, or a group's card with its open tabs, and names the tabs it stands for. */
+    private fun cardsWithGroups(active: List<ManualTab>,
+        visible: Map<TabGroup, List<ManualTab>>): List<Pair<Set<String>, List<View>>> = buildList {
         val groups = visible.keys.associateBy(TabGroup::id)
         val rendered = mutableSetOf<String>()
         for (tab in groupedTabOrder(active)) {
             val group = groups[tab.groupId]
             if (group == null) {
-                add(tabCard(tab, compact = listMode))
+                add(setOf(tab.id) to listOf(tabCard(tab, compact = listMode)))
             } else if (rendered.add(group.id)) {
-                add(groupCard(group, visible.getValue(group)))
-                if (!group.collapsed) {
-                    visible.getValue(group).filterNot(ManualTab::pinned).forEach {
+                val members = visible.getValue(group)
+                add(members.mapTo(mutableSetOf(), ManualTab::id) to buildList {
+                    add(groupCard(group, members))
+                    if (!group.collapsed) members.filterNot(ManualTab::pinned).forEach {
                         add(tabCard(it, compact = listMode, groupColour = group.colour))
                     }
-                }
+                })
             }
         }
         groups.values.filter { it.id !in rendered }.forEach { group ->
-            add(groupCard(group, visible.getValue(group)))
+            add(emptySet<String>() to listOf(groupCard(group, visible.getValue(group))))
         }
     }
 
@@ -1053,7 +1152,8 @@ internal class TabSwitcher(
 
     private val wideCards: Boolean
         get() = style.isV12 && resources.configuration.screenWidthDp >= 600
-    private val privateWideCards: Boolean get() = wideCards && privateMode
+    private val privateWideCards: Boolean get() = wideCards && privateLayout
+    private val previewHeight: Int get() = style.dp(if (wideCards) 176 else if (style.isV12 && privateLayout) 124 else 112)
 
     private fun addTabTile(): View = style.button(if (privateMode) R.string.browser_new_private_tab else R.string.new_tab, style.accent) {
         if (tabs.snapshot.tabs.size < MAX_TABS) host.newTab()
@@ -1248,7 +1348,7 @@ internal class TabSwitcher(
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = style.dp(if (compact && !(style.isV12 && searchMode)) 48 else 60)
             // The bottom-end close/selection target must not overlap the tile's title.
-            val reserveClose = compact || (style.isV12 && (!privateMode || (selecting && !privateWideCards)))
+            val reserveClose = compact || (style.isV12 && (!privateLayout || (selecting && !privateWideCards)))
             if (style.isV12) setPaddingRelative(style.dp(8), style.dp(5), style.dp(if (reserveClose) 48 else 8), style.dp(5))
             else setPadding(style.dp(8), style.dp(5), style.dp(if (compact) 48 else 8), style.dp(5))
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -1284,7 +1384,7 @@ internal class TabSwitcher(
             tag = tab.id
             orientation = VERTICAL
             minimumHeight = style.dp(48)
-            if (!compact && !privateWideCards) addView(preview(tab), LayoutParams(MATCH_PARENT, style.dp(if (wideCards) 176 else if (style.isV12 && privateMode) 124 else 112)))
+            if (!compact && !privateWideCards) addView(preview(tab), LayoutParams(MATCH_PARENT, previewHeight))
             addView(metadata, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             if (!compact && privateWideCards) addView(preview(tab), LayoutParams(MATCH_PARENT, style.dp(60)))
             background = style.ripple()
@@ -1325,15 +1425,15 @@ internal class TabSwitcher(
             minimumHeight = style.dp(48)
             addView(body, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(trailing, FrameLayout.LayoutParams(style.dp(48), style.dp(48), Gravity.END or
-                if (compact) Gravity.CENTER_VERTICAL else if (style.isV12 && (!privateMode || selecting || privateWideCards)) Gravity.BOTTOM else Gravity.TOP).apply {
-                if (style.isV12 && privateMode && !compact && !selecting && !privateWideCards) {
+                if (compact) Gravity.CENTER_VERTICAL else if (style.isV12 && (!privateLayout || selecting || privateWideCards)) Gravity.BOTTOM else Gravity.TOP).apply {
+                if (style.isV12 && privateLayout && !compact && !selecting && !privateWideCards) {
                     marginEnd = style.dp(8)
                     topMargin = style.dp(8)
                 }
             })
             if (!compact) {
                 // B46: frame v9-b03 draws the close as a bare x in the title row, not a lifted square over the preview.
-                trailing.background = if (style.isV12 && privateMode && !selecting && !privateWideCards)
+                trailing.background = if (style.isV12 && privateLayout && !selecting && !privateWideCards)
                     style.ripple(style.surface(style.card, radius = 12, line = style.border))
                     else if (style.isV12) style.ripple(null, radius = 24)
                     else style.ripple(style.surface(style.card, radius = 12))

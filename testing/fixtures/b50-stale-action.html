@@ -1,0 +1,17 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B50 guard-bound click</title>
+<style>
+body { margin: 16px; font: 18px system-ui; }
+button { font: inherit; min-width: 160px; min-height: 52px; padding: 12px; }
+p { margin-top: 18px; }
+</style>
+<button id="add" type="button">Add one</button>
+<p id="count">Count 0</p>
+<script>
+  let count = 0;
+  document.getElementById('add').addEventListener('click', () => {
+    document.getElementById('count').textContent = 'Count ' + (++count);
+  });
+</script>
+</html>

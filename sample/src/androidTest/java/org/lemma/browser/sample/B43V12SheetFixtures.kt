@@ -61,8 +61,8 @@ object B43V12SheetFixtures {
         R.id.omnibox_scope_lemma, R.id.omnibox_scope_money, R.id.omnibox_scope_ask)
 
     @JvmStatic fun addressSheet(activity: MainActivity, instrumentation: Instrumentation) = PageServer().use { server ->
-        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight, server.page) { view, tokens ->
-            awaitTitle(activity, instrumentation)
+        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight, server.visit()) { view, tokens ->
+            awaitPage(activity, instrumentation, server)
             instrumentation.onMain {
                 assertNull("The v12 address label must not draw inside the pill",
                     activity.findViewById<View>(R.id.browser_omnibox).background)
@@ -180,8 +180,8 @@ object B43V12SheetFixtures {
 
     /** Frames v9-b05 and native-private-menu: the page menu as a v12 sheet; with v12 off the next menu is the old one. */
     @JvmStatic fun pageMenu(activity: MainActivity, instrumentation: Instrumentation) = PageServer().use { server ->
-        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight, server.page) { _, tokens ->
-            awaitTitle(activity, instrumentation)
+        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight, server.visit()) { _, tokens ->
+            awaitPage(activity, instrumentation, server)
             instrumentation.onMain { activity.findViewById<View>(R.id.browser_menu).performClick() }
             val sheet = awaitValue(instrumentation, "The browser menu did not open") { panel(R.id.browser_menu_sheet) }
             instrumentation.onMain {
@@ -294,8 +294,8 @@ object B43V12SheetFixtures {
 
     /** Frame native-find: one row under the focus bar with the count as "1 of 3"; v12 off puts the old bar back. */
     @JvmStatic fun findInPage(activity: MainActivity, instrumentation: Instrumentation) = PageServer().use { server ->
-        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight, server.page) { view, tokens ->
-            awaitTitle(activity, instrumentation)
+        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight, server.visit()) { view, tokens ->
+            awaitPage(activity, instrumentation, server)
             instrumentation.onMain { activity.findViewById<View>(R.id.browser_menu).performClick() }
             awaitValue(instrumentation, "The browser menu did not open") { panel(R.id.browser_menu_sheet) }
             instrumentation.onMain {
@@ -347,8 +347,8 @@ object B43V12SheetFixtures {
         val close = activity.getString(R.string.b32_siteinfo_close)
         val camera = activity.getString(R.string.b32_siteinfo_camera)
         val scale = activity.resources.displayMetrics.scaledDensity
-        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight, server.page) { _, tokens ->
-            awaitTitle(activity, instrumentation)
+        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight, server.visit()) { _, tokens ->
+            awaitPage(activity, instrumentation, server)
             instrumentation.onMain { activity.findViewById<View>(R.id.browser_site_chip).performClick() }
             val head = awaitValue(instrumentation, "Site information did not open") { dialogText(activity, title) }
             if (activity.resources.configuration.screenWidthDp > 700) instrumentation.onMain {
@@ -435,8 +435,8 @@ object B43V12SheetFixtures {
                     .first { it.isShown && it.contentDescription?.toString() == zoom }.performClick()
             }
         }
-        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight, server.page) { _, tokens ->
-            awaitTitle(activity, instrumentation)
+        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight, server.visit()) { _, tokens ->
+            awaitPage(activity, instrumentation, server)
             openZoom()
             val head = awaitValue(instrumentation, "The Zoom sheet did not open") { dialogText(activity, zoom) }
             instrumentation.onMain {
@@ -665,9 +665,11 @@ object B43V12SheetFixtures {
     private fun permissionSwitches(label: View): List<Switch> =
         descendants(label.rootView).filterIsInstance<Switch>().filter(View::isShown).toList()
 
-    private fun awaitTitle(activity: MainActivity, instrumentation: Instrumentation) =
+    /** A restored tab shows its saved title before its page starts, and the start closes an open menu. */
+    private fun awaitPage(activity: MainActivity, instrumentation: Instrumentation, server: PageServer) =
         await(instrumentation, "The B43 fixture page did not load") {
-            activity.title.toString() == PageServer.TITLE
+            activity.title.toString() == server.title &&
+                activity.findViewById<View>(R.id.browser_load_progress)?.visibility != View.VISIBLE
         }
 
     private fun panel(id: Int): View? = WindowInspector.getGlobalWindowViews().asReversed().firstNotNullOfOrNull { root ->
@@ -682,7 +684,15 @@ object B43V12SheetFixtures {
     private class PageServer : AutoCloseable {
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val origin = "http://127.0.0.1:${listener.localPort}"
-        val page = "$origin/b43"
+        private var visits = 0
+        @Volatile var title = ""
+            private set
+
+        /** The page's address. Each visit has a title of its own, so that the last visit's title cannot stand for it. */
+        fun visit(): String {
+            title = "B43 find fixture, visit ${++visits}"
+            return "$origin/b43"
+        }
 
         init {
             thread(name = "B43 loopback fixture", isDaemon = true) {
@@ -692,10 +702,11 @@ object B43V12SheetFixtures {
                             connection.soTimeout = 2_000
                             val request = connection.getInputStream().bufferedReader(Charsets.US_ASCII)
                             generateSequence(request::readLine).take(64).takeWhile(String::isNotEmpty).toList()
-                            val body = "<!doctype html><title>$TITLE</title><p>orchid</p><p>An orchid in a north window.</p>" +
+                            val body = "<!doctype html><title>$title</title><p>orchid</p><p>An orchid in a north window.</p>" +
                                 "<p>Water the orchid weekly.</p>"
                             val bytes = body.toByteArray(Charsets.UTF_8)
                             connection.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                                "Cache-Control: no-store\r\n" +
                                 "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII) + bytes)
                         }
                     } catch (_: IOException) {
@@ -706,10 +717,6 @@ object B43V12SheetFixtures {
         }
 
         override fun close() = listener.close()
-
-        companion object {
-            const val TITLE = "B43 find fixture"
-        }
     }
 
     private fun withV12(activity: MainActivity, instrumentation: Instrumentation, isNight: Boolean,

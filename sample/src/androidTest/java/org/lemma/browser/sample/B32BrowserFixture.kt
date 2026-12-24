@@ -2,6 +2,7 @@
 package org.lemma.browser.sample
 
 import android.app.Activity
+import android.app.Dialog
 import android.app.Instrumentation
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
@@ -21,10 +22,15 @@ import android.view.inputmethod.EditorInfo
 import android.view.inspector.WindowInspector
 import android.widget.EditText
 import android.widget.TextView
+import androidx.room.Room
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertTrue
 import org.json.JSONObject
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.history.HistoryDatabase
+import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.history.SiteRequest
+import org.lemma.browser.shell.siteinfo.B32PermissionFixture
 import org.lemma.browser.shell.settings.AddressBarPosition
 import org.lemma.browser.shell.settings.AutoplayMode
 import org.lemma.browser.shell.settings.SecureDnsMode
@@ -38,6 +44,7 @@ import org.lemma.browser.shell.settings.PdfViewer
 import org.lemma.browser.shell.settings.SafeBrowsingMode
 import org.lemma.browser.shell.settings.SafeBrowsingStatus
 import org.lemma.browser.shell.settings.readSafeBrowsingStatus
+import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.ExperimentalGeckoViewApi
 import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoResult
@@ -52,6 +59,232 @@ import kotlin.math.roundToInt
 
 internal class B32BrowserFixture(private val activity: MainActivity, private val instrumentation: Instrumentation) {
     private val automation get() = instrumentation.uiAutomation
+
+    fun verifyKeptOut() = B32SiteFixture().use { fixture ->
+        val session = onMain {
+            checkNotNull(activity.window.decorView.descendants().filterIsInstance<GeckoView>().single().session)
+        }
+        val key = BrowserPreferences.TrackingExceptions
+        val preferences = BrowserPreferences.from(activity)
+        val before = preferences[key]
+        val site = checkNotNull(BrowserOrigin.parse(fixture.origin.replaceFirst("http:", "https:")))
+        val other = checkNotNull(BrowserOrigin.parse("https://another.invalid"))
+        val prepared = before.remove(site).add(other)
+        try {
+            onMain {
+                preferences.set(key, prepared)
+                session.loadUri("${fixture.origin}/b32/languages")
+            }
+            awaitTitle("B32 language fixture")
+            onMain {
+                val delegate = checkNotNull(session.contentBlockingDelegate)
+                repeat(3) { index ->
+                    val event = ContentBlocking.BlockEvent("https://metrics.invalid/$index",
+                        ContentBlocking.AntiTracking.ANALYTIC, 0, 0, true)
+                    delegate.onContentBlocked(session, event)
+                }
+            }
+            // Gecko can report the title while the loading bar still has no site chip.
+            await("The loaded page did not show the site chip", 8_000) {
+                onMain {
+                    val chip = activity.findViewById<View>(R.id.browser_site_chip) ?: return@onMain false
+                    if (!chip.isShown || !chip.isEnabled) return@onMain false
+                    check(chip.performClick())
+                    true
+                }
+            }
+            click("3 things kept out", scroll = true)
+            requireNode("Three things stayed outside")
+            requireNode("Trackers")
+            click("Let everything in, only here", scroll = true)
+            await("Only the selected site must be added", 8_000) {
+                onMain { preferences[key].origins == prepared.add(site).origins }
+            }
+        } finally {
+            onMain { preferences.set(key, before) }
+        }
+    }
+
+    fun verifyDeferredPermissionActivity() {
+        val database = Room.inMemoryDatabaseBuilder(activity, HistoryDatabase::class.java).build()
+        try {
+            val site = checkNotNull(BrowserOrigin.parse("https://camera.invalid"))
+            database.history().writeRequest(SiteRequest(site.value, SitePermission.CAMERA.name,
+                System.currentTimeMillis(), PermissionState.OFF.name, null, 0))
+            val history = HistoryStore.fromDatabase(database)
+            val body = onMain { B32PermissionFixture.detachedCamera(activity, history) }.get(8, TimeUnit.SECONDS)
+            val dialog = onMain {
+                check(!body.isAttachedToWindow)
+                Dialog(activity).apply {
+                    setContentView(body)
+                    show()
+                }
+            }
+            try {
+                requireNode(activity.getString(R.string.line_site_lately))
+                requireNode(activity.getString(R.string.line_site_and_permission, site.host,
+                    activity.getString(R.string.b32_siteinfo_camera)))
+            } finally {
+                onMain { dialog.dismiss() }
+            }
+        } finally {
+            database.close()
+        }
+    }
+
+    @ExperimentalGeckoViewApi
+    fun verifyTakeBack() = B32SiteFixture().use { fixture ->
+        val site = checkNotNull(BrowserOrigin.parse(fixture.origin))
+        val denied = checkNotNull(BrowserOrigin.parse("https://another.invalid"))
+        val preferences = BrowserPreferences.from(activity)
+        val key = BrowserPreferences.permissionExceptions(SitePermission.CAMERA)
+        val defaults = SitePermission.entries.map { BrowserPreferences.permissionDefault(it) }.associateWith { preferences[it] }
+        val exceptions = SitePermission.entries.map { BrowserPreferences.permissionExceptions(it) }.associateWith { preferences[it] }
+        val autoplay = preferences[BrowserPreferences.Autoplay]
+        try {
+            geckoResult { GeckoPreferenceController.setGeckoPref(FAKE_MEDIA_DEVICES, true, GeckoPreferenceController.PREF_BRANCH_USER) }
+            geckoResult { GeckoPreferenceController.setGeckoPref(FAKE_MEDIA_PERMISSION, true, GeckoPreferenceController.PREF_BRANCH_USER) }
+            onMain {
+                preferences.update(key) { it.set(site, PermissionState.ASK).set(denied, PermissionState.OFF) }
+                checkNotNull(activity.window.decorView.descendants().filterIsInstance<GeckoView>().single().session)
+                    .loadUri("${fixture.origin}/b32/camera?reset")
+            }
+            awaitTitle("B32 camera fixture")
+            click("Request fixture camera")
+            requireNode(activity.getString(R.string.line_camera_question))
+            click(activity.getString(R.string.line_permission_once))
+            awaitTitle("B32 camera granted")
+            assertEquals(PermissionState.ASK, preferences[key].entries[site])
+            val loads = fixture.captureLoads
+            onMain {
+                preferences.update(key) { it.set(site, PermissionState.ON) }
+                activity.tray.showBrowserSettings()
+            }
+            val camera = activity.getString(R.string.b32_settings_permission_camera)
+            searchSettings(camera)
+            click(camera, scroll = true)
+            requireNode(activity.getString(R.string.line_site_lately), scroll = true)
+            requireNode(activity.getString(R.string.line_site_and_permission, site.host,
+                activity.getString(R.string.b32_siteinfo_camera)), scroll = true)
+            click(activity.getString(R.string.line_site_revoke_all), scroll = true)
+            awaitTitle("B32 camera stopped with note intact")
+            assertEquals(loads, fixture.captureLoads)
+            await("No camera grant may survive while refusal remains", 8_000) {
+                onMain { preferences[key].entries[site] == null && preferences[key].entries[denied] == PermissionState.OFF }
+            }
+        } finally {
+            onMain {
+                defaults.forEach { (setting, value) -> preferences.set(setting, value) }
+                exceptions.forEach { (setting, value) -> preferences.set(setting, value) }
+                preferences.set(BrowserPreferences.Autoplay, autoplay)
+            }
+            try {
+                geckoResult { GeckoPreferenceController.clearGeckoUserPref(FAKE_MEDIA_PERMISSION) }
+            } finally {
+                geckoResult { GeckoPreferenceController.clearGeckoUserPref(FAKE_MEDIA_DEVICES) }
+            }
+        }
+    }
+
+    @ExperimentalGeckoViewApi
+    fun verifyPageCameraLifetime() = B32SiteFixture().use { fixture ->
+        B32SiteFixture().use { away ->
+            val preferences = BrowserPreferences.from(activity)
+            val key = BrowserPreferences.permissionExceptions(SitePermission.CAMERA)
+            val previous = preferences[key]
+            val site = checkNotNull(BrowserOrigin.parse(fixture.origin))
+            val session = onMain { checkNotNull(activity.window.decorView.descendants().filterIsInstance<GeckoView>().single().session) }
+            fun open(suffix: String) {
+                onMain { session.loadUri("${fixture.origin}/b32/camera?$suffix") }
+                awaitTitle("B32 camera fixture")
+                click("Request fixture camera")
+            }
+            try {
+                geckoResult { GeckoPreferenceController.setGeckoPref(FAKE_MEDIA_DEVICES, true, GeckoPreferenceController.PREF_BRANCH_USER) }
+                geckoResult { GeckoPreferenceController.setGeckoPref(FAKE_MEDIA_PERMISSION, true, GeckoPreferenceController.PREF_BRANCH_USER) }
+                onMain { preferences.update(key) { it.set(site, PermissionState.ASK) } }
+                open("first")
+                click("Yes, only now")
+                awaitTitle("B32 camera granted")
+                open("second")
+                requireNode("May it use your camera?")
+                click("While this page is open")
+                awaitTitle("B32 camera granted")
+                open("same-site")
+                awaitTitle("B32 camera granted")
+                assertEquals(PermissionState.ASK, preferences[key].entries[site])
+                onMain { session.loadUri("${away.origin}/b32/languages") }
+                awaitTitle("B32 language fixture")
+                open("returned")
+                requireNode("May it use your camera?")
+                click("No, and don’t ask again")
+                awaitTitle("B32 camera NotAllowedError")
+                assertEquals(PermissionState.OFF, preferences[key].entries[site])
+                open("still-denied")
+                awaitTitle("B32 camera NotAllowedError")
+            } finally {
+                onMain { preferences.set(key, previous) }
+                try { geckoResult { GeckoPreferenceController.clearGeckoUserPref(FAKE_MEDIA_PERMISSION) } }
+                finally { geckoResult { GeckoPreferenceController.clearGeckoUserPref(FAKE_MEDIA_DEVICES) } }
+            }
+        }
+    }
+
+    fun verifyPageMessages() = B32SiteFixture().use { fixture ->
+        val session = onMain { checkNotNull(activity.window.decorView.descendants().filterIsInstance<GeckoView>().single().session) }
+        repeat(2) { load ->
+            onMain { session.loadUri("${fixture.origin}/b32/messages?document$load") }
+            awaitTitle("B32 messages")
+            click("Open messages")
+            requireNode("First message", matchesLabel = { it?.contains("First message") == true })
+            assertTrue("The first message cannot be muted",
+                appNodes(allWindows = false).none { it.text?.toString() == "No more of these" })
+            click("OK")
+            requireNode("Second message", matchesLabel = { it?.contains("Second message") == true })
+            click("No more of these")
+            awaitTitle("B32 three messages finished")
+            assertTrue("A third message escaped suppression",
+                appNodes(allWindows = false).none { it.text?.contains("Third message") == true })
+        }
+    }
+
+    fun verifyWebsiteNotices() = B32SiteFixture().use { fixture ->
+        B32SiteFixture().use { away ->
+            if (Build.VERSION.SDK_INT >= 33) {
+                automation.grantRuntimePermission(activity.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+            val manager = activity.getSystemService(android.app.NotificationManager::class.java)
+            val session = onMain { checkNotNull(activity.window.decorView.descendants().filterIsInstance<GeckoView>().single().session) }
+            val key = BrowserPreferences.permissionExceptions(SitePermission.NOTIFICATIONS)
+            val previous = BrowserPreferences.from(activity)[key]
+            val site = checkNotNull(BrowserOrigin.parse(fixture.origin))
+            fun posted() = manager.activeNotifications.singleOrNull {
+                it.tag?.startsWith("lemma-site-notice:") == true && it.notification.channelId == "lemma_browser_websites" &&
+                    it.notification.extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString() == site.host
+            }
+            try {
+                onMain {
+                    BrowserPreferences.from(activity).update(key) { it.remove(site) }
+                    session.loadUri("${fixture.origin}/b32/notices")
+                }
+                awaitTitle("B32 notices")
+                click("Send fixture notice")
+                requireNode("May it send notices while it’s open?")
+                click("While this page is open")
+                await("A website notice must identify the requesting site", 8000) { posted() != null }
+                checkNotNull(posted()).notification.contentIntent.send()
+                awaitTitle("B32 notice clicked")
+                click("Send fixture notice")
+                await("This open page still has its grant", 8000) { posted() != null }
+                onMain { session.loadUri("${away.origin}/b32/languages") }
+                awaitTitle("B32 language fixture")
+                await("No notice may outlive its origin", 8000) { posted() == null }
+                assertTrue(BrowserPreferences.from(activity)[key].entries[site] != PermissionState.ON)
+            } finally {
+                onMain { BrowserPreferences.from(activity).set(key, previous) }
+            }
+        }
+    }
 
     fun verifySettingsPreserveSiteZoom(percent: Int) = onMain {
         val session = checkNotNull(activity.window.decorView.descendants().filterIsInstance<GeckoView>().single().session)
@@ -1070,7 +1303,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         val minimum = (48f * activity.resources.displayMetrics.density).roundToInt()
         val node = requireNode(label, scroll = scroll) {
             val bounds = Rect().also(it::getBoundsInScreen)
-            bounds.height() >= minimum && bounds.width() >= minimum && it.isClickable &&
+            bounds.height() >= minimum && bounds.width() >= minimum && it.isEnabled && it.isClickable &&
                 (!checkable || it.isCheckable) && (state == null || it.announcesState(state))
         }
         assertTrue("$label has no accessibility click action", AccessibilityAction.ACTION_CLICK in node.actionList)

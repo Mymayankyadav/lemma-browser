@@ -438,9 +438,18 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       this.releaseMedia();
       return;
     }
+    if (operation === 'b36-resource-wait') {
+      // Only a suspended Line owner download can wait for a connection change.
+      const resource = this.resource;
+      if (resource?.gated && resource.waiting && resource.request === request) {
+        if (!resource.current()) this.cancelResource();
+        else { resource.wifiWait = true; clearTimeout(resource.timer); }
+      }
+      return;
+    }
     if (operation === 'b36-resource-ack' || operation === 'b36-resource-cancel') {
       if (this.resource?.media && this.resource.request === request) {
-        await this.command({ operation: operation.slice(4), request }, reply);
+        await this.command({ operation: operation.slice(4), request }, reply, true);
       }
       return;
     }
@@ -481,15 +490,56 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     }
     const entry = this.mediaEntries?.get(command.id);
     if (!this.liveMedia(entry)) { reply({ ok: false }); return; }
+    if (operation === 'b36-size') {
+      if (command.source !== entry.source) { reply({ ok: false }); return; }
+      await this.probeFileSize(command, reply, entry);
+      return;
+    }
     if (operation === 'b36-moment') {
       const moment = this.captureMoment(entry);
       reply({ ok: Boolean(moment), moment });
       return;
     }
     if (operation === 'b36-captions') {
+      const wanted = command.findMoment === true;
+      const track = entry.tracks?.[command.index];
+      const address = track?.src;
+      const review = wanted ? Services.uuid.generateUUID().toString() : null;
+      entry.captionReview = null;
+      entry.captionRequest = review;
       const cues = await this.readCaptions(entry, command.index);
-      reply({ ok: Boolean(cues), cues });
+      if (!wanted) { reply({ ok: Boolean(cues), cues }); return; }
+      const node = entry.node;
+      if (!cues || entry.captionRequest !== review || !this.liveMedia(entry) || node.localName !== 'video' ||
+          command.source !== entry.source || !track?.isConnected || track.parentElement !== node ||
+          track.src !== address || entry.tracks?.[command.index] !== track ||
+          !Number.isFinite(node.duration) || node.duration <= 0 || !node.seekable.length) {
+        reply({ ok: false }); return;
+      }
+      // Only this owner-selected player and these exact cue times can be used once. Keep no cue text.
+      entry.captionReview = { track, address, review, positions: new Set(cues.map(cue => cue.t)) };
+      reply({ ok: true, cues, review, duration: node.duration });
       return;
+    }
+    if (operation === 'b36-caption-seek') {
+      const shown = entry.captionReview;
+      const { seconds } = command;
+      const node = entry.node;
+      if (!shown || command.review !== shown.review || command.source !== entry.source ||
+          !shown.positions.has(seconds) || !Number.isFinite(seconds) || seconds < 0 ||
+          !shown.track.isConnected || shown.track.parentElement !== node || shown.track.src !== shown.address ||
+          !Number.isFinite(node.duration) || seconds > node.duration || node.duration <= 0) {
+        reply({ ok: false }); return;
+      }
+      entry.captionReview = null;
+      for (let i = 0; i < node.seekable.length; ++i) {
+        if (node.seekable.start(i) <= seconds && seconds <= node.seekable.end(i)) {
+          try { node.currentTime = seconds; reply({ ok: true }); }
+          catch (_) { reply({ ok: false }); }
+          return;
+        }
+      }
+      reply({ ok: false }); return;
     }
     const previousLink = entry.links?.[command.index];
     const state = await this.inspectMedia(entry);
@@ -619,7 +669,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     if (this.resource?.media) this.cancelResource();
   }
 
-  async command(command, reply) {
+  async command(command, reply, media = false) {
     if (command.operation === 'release') { this.release(); return; }
     if (command.operation === 'resource-cancel') {
       if (this.resource?.request === command.request) this.cancelResource();
@@ -627,7 +677,12 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     }
     if (command.operation === 'resource-ack') {
       const resource = this.resource;
-      if (resource && resource.request === command.request && resource.waiting) {
+      if (resource && Boolean(resource.media) === media && resource.request === command.request && resource.waiting) {
+        if (resource.gated) {
+          if (resource.wifiWait && !resource.current()) { this.cancelResource(); return; }
+          resource.wifiWait = false;
+          resource.refresh();
+        }
         resource.waiting = false;
         resource.channel.resume();
       }
@@ -660,6 +715,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       return;
     }
     if (command.operation === 'resource') { this.fetchResource(command, reply); return; }
+    if (command.operation === 'file-size') { await this.probeFileSize(command, reply); return; }
     if (command.operation === 'raster') { this.rasterImage(command, reply); return; }
     if (command.operation === 'public-image') { await this.probePublicImage(command, reply); return; }
     if (!['audio', 'video'].includes(state.type)) { reply({ ok: false }); return; }
@@ -704,6 +760,71 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       default: reply({ ok: false }); return;
     }
     reply({ ok: true, state: this.state() });
+  }
+
+  async probeFileSize(command, reply, mediaEntry = null) {
+    // Metadata must never displace an already authorized file transfer.
+    if (this.resource) { reply({ ok: false }); return; }
+    const target = this.target;
+    const state = this.state(target);
+    const document = mediaEntry?.document || target?.document;
+    const url = mediaEntry?.source || (state?.type === 'image' ? state.source : null);
+    if (!document || !url || !web(url) || stream(url) ||
+        (document.nodePrincipal.originAttributes.privateBrowsingId !== 0 && !url.startsWith('https:'))) {
+      reply({ ok: false }); return;
+    }
+    const resource = this.resource = { request: command.request, reply, metadata: true,
+      media: Boolean(mediaEntry), channel: { cancel() {} }, waiting: false };
+    const valid = () => this.resource === resource && (mediaEntry ?
+      this.liveMedia(mediaEntry) && mediaEntry.node.isEncrypted === false && !mediaEntry.node.mediaKeys &&
+        !mediaEntry.node.srcObject && !mediaEntry.node.mozMediaSourceObject : this.state(target));
+    const finish = size => {
+      if (this.resource !== resource) return;
+      this.resource = null;
+      clearTimeout(resource.timer);
+      resource.channel.cancel(Cr.NS_ERROR_ABORT);
+      reply(size == null ? { ok: false } : { ok: true, size });
+    };
+    resource.timer = setTimeout(() => finish(null), 1_500);
+    try {
+      if (!valid() || (mediaEntry && (!mediaFile(url) ||
+          !await safeMediaDownload(Services.io.newURI(url), document)))) { finish(null); return; }
+      if (!valid()) return;
+      // Keep the selected document's normal principal, partition and transport verification.
+      const channel = resource.channel = NetUtil.newChannel({ uri: url, loadingNode: document,
+        securityFlags: Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL | Ci.nsILoadInfo.SEC_COOKIES_INCLUDE,
+        contentPolicyType: Ci.nsIContentPolicy.TYPE_SAVEAS_DOWNLOAD });
+      const http = channel.QueryInterface(Ci.nsIHttpChannel);
+      http.requestMethod = 'HEAD';
+      http.redirectionLimit = 0;
+      http.QueryInterface(Ci.nsIHttpChannelInternal).blockAuthPrompt = true;
+      channel.loadFlags |= Ci.nsIRequest.LOAD_BYPASS_CACHE | Ci.nsIRequest.INHIBIT_CACHING |
+        Ci.nsIChannel.LOAD_BYPASS_SERVICE_WORKER;
+      const loadContext = this.docShell.QueryInterface(Ci.nsILoadContext);
+      channel.notificationCallbacks = {
+        QueryInterface: ChromeUtils.generateQI(['nsIInterfaceRequestor', 'nsIChannelEventSink']),
+        getInterface(iid) { return iid.equals(Ci.nsILoadContext) ? loadContext : this.QueryInterface(iid); },
+        asyncOnChannelRedirect: (_old, _next, _flags, callback) => callback.onRedirectVerifyCallback(Cr.NS_ERROR_ABORT),
+      };
+      channel.asyncOpen({
+        QueryInterface: ChromeUtils.generateQI(['nsIStreamListener', 'nsIRequestObserver']),
+        onStartRequest: request => {
+          try {
+            const response = request.QueryInterface(Ci.nsIHttpChannel);
+            if (!valid() || !response.requestSucceeded || response.responseStatus < 200 ||
+                response.responseStatus >= 300 || response.URI.spec !== url) { finish(null); return; }
+            const header = name => { try { return response.getResponseHeader(name).trim(); } catch { return ''; } };
+            const length = header('Content-Length');
+            const encoding = header('Content-Encoding').toLowerCase();
+            const size = /^\d{1,16}$/.test(length) ? Number(length) : NaN;
+            finish((!encoding || encoding === 'identity') && Number.isSafeInteger(size) && size >= 0 ? size : null);
+          } catch { finish(null); }
+        },
+        // A server that incorrectly sends a body cannot turn this into a content download.
+        onDataAvailable: () => finish(null),
+        onStopRequest: () => finish(null),
+      });
+    } catch { finish(null); }
   }
 
   async probePublicImage(command, reply) {
@@ -835,12 +956,17 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       securityFlags: Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL | Ci.nsILoadInfo.SEC_COOKIES_INCLUDE,
       contentPolicyType: Ci.nsIContentPolicy.TYPE_SAVEAS_DOWNLOAD });
     const resource = this.resource = { channel, request: command.request, waiting: false, size: 0, reply, media: Boolean(mediaEntry) };
+    resource.gated = Boolean(mediaEntry) && command.wifiGate === true;
+    const offer = offeredAddress && mediaEntry?.links?.[command.index]?.link;
     const limit = mediaEntry ? MEDIA_LIMIT : LIMIT;
     const emit = data => reply({ resource: true, ...data });
     const valid = () => this.resource === resource && (mediaEntry ?
       this.liveMedia(mediaEntry) && mediaEntry.node.isEncrypted === false && !mediaEntry.node.mediaKeys &&
         !mediaEntry.node.srcObject && !mediaEntry.node.mozMediaSourceObject :
       this.state(target));
+    if (resource.gated) resource.current = () => valid() &&
+      (!offeredAddress || (offer?.isConnected && downloadAddress(offer) === offeredAddress)) &&
+      licenceHint(document, mediaEntry.source) === command.licence;
     let redirects = 0;
     const loadContext = this.docShell.QueryInterface(Ci.nsILoadContext);
     channel.notificationCallbacks = {
@@ -869,6 +995,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
         if (this.resource === resource) this.cancelResource();
       }, 30_000);
     };
+    if (resource.gated) resource.refresh = refreshDeadline;
     refreshDeadline();
     channel.asyncOpen({
       QueryInterface: ChromeUtils.generateQI(['nsIStreamListener', 'nsIRequestObserver']),
@@ -882,12 +1009,21 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
           const header = name => { try { return http.getResponseHeader(name).slice(0, 8192); } catch { return ''; } };
           if (http.contentLength > limit) throw new Error('Too large');
           if (mediaEntry) refreshDeadline();
+          // Retain this exact response, including a one-use site download. No
+          // content enters the native staging file until the first admission.
+          if (resource.gated) {
+            if (!resource.current()) throw new Error('Changed player');
+            resource.channel.suspend();
+            resource.waiting = true;
+          }
           emit({ phase: 'start', url: http.URI.spec, mime: http.contentType,
+            ...(resource.gated ? { held: true, size: Number.isSafeInteger(http.contentLength) &&
+              http.contentLength >= 0 ? http.contentLength : null } : {}),
             disposition: header('Content-Disposition') });
         } catch { resource.channel.cancel(Cr.NS_ERROR_ABORT); }
       },
       onDataAvailable: (_request, input, _offset, count) => {
-        if (!valid() || count > 256 * 1024 || resource.size + count > limit) {
+        if (!valid() || (resource.gated && resource.waiting) || count > 256 * 1024 || resource.size + count > limit) {
           resource.channel.cancel(Cr.NS_ERROR_ABORT); return;
         }
         resource.size += count;
@@ -918,7 +1054,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     if (resource.waiting) { resource.waiting = false; resource.channel.resume(); }
     resource.channel.cancel(Cr.NS_ERROR_ABORT);
     // Settle the old native request now. Its eventual deadline must never cancel a later transfer.
-    try { resource.reply({ resource: true, phase: 'end', ok: false }); }
+    try { resource.reply(resource.metadata ? { ok: false } : { resource: true, phase: 'end', ok: false }); }
     catch { /* The native port can already be closed during pagehide. */ }
   }
 

@@ -242,7 +242,9 @@ const lemmaWatchView = (() => {
       for (const map of [visible, full]) {
         for (const entry of map.elements) {
           if (items.length === maxSnapshotItems) break;
-          if (!entry.name || !['link', 'heading', 'listitem', 'article'].includes(entry.role)) continue;
+          // A result that answers a tap is named by all its text. Only a label of its own names the item.
+          if (!entry.name || entry.container && !entry.labelled ||
+              !['link', 'heading', 'listitem', 'article'].includes(entry.container ?? entry.role)) continue;
           const target = lemmaPageMap.currentTarget(entry.ref, map.id);
           let card = site ? target?.node.closest(site.cards) : null;
           while (card && !cards.has(card)) card = card.parentElement?.closest(site.cards);

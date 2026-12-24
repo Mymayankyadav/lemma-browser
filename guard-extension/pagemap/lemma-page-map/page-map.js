@@ -20,7 +20,14 @@ const lemmaPageMap = (() => {
   const highlightPseudos = ['::target-text', '::spelling-error', '::grammar-error', '::search-text',
     '::search-text:current'].filter(pseudo => CSS.supports(`selector(${pseudo})`));
   const fixedListMarkers = new Set(['none', 'disc', 'circle', 'square', 'disclosure-open', 'disclosure-closed']);
-  const titleAttrRoles = new Set(['button', 'link', 'heading', 'option', 'summary', 'tab', 'menuitem']);
+  const titleAttrRoles = new Set(['button', 'link', 'heading', 'option', 'summary', 'tab', 'menuitem', 'clickable']);
+  const captionRoles = new Set([...titleAttrRoles, 'switch', 'checkbox', 'radio', 'slider', 'img']);
+  // DriveClassifier uses these labels as evidence of a human check or
+  // order. An unreadable control may be beside the current key recipient.
+  const dialogReviewRoles = new Set([
+    'button', 'link', 'menuitem', 'img', 'tab', 'switch', 'checkbox', 'textbox', 'searchbox',
+    'spinbutton', 'combobox', 'clickable', 'radio', 'slider', 'frame', 'region', 'heading',
+  ]);
   const nativeRoles = {
     a: 'link', button: 'button', textarea: 'textbox', select: 'combobox', option: 'option',
     summary: 'summary', iframe: 'frame', form: 'form', img: 'img', table: 'table',
@@ -37,9 +44,18 @@ const lemmaPageMap = (() => {
     'menu', 'menuitem', 'navigation', 'progressbar', 'region', 'status', 'switch',
     'tab', 'tabpanel', 'textbox', 'tree', 'treeitem',
   ]);
+  // B48 Part D · these roles say what an element is, not what it does. One that answers a tap by itself is a
+  // `clickable`, and its entry keeps the role it had in `container`.
+  const structuralRoles = new Set(['article', 'listitem', 'heading', 'region', 'img', 'status', 'alert']);
+  const NESTED_CONTROL = 'a[href],button,input,select,textarea,summary,label,form,iframe,frame,object,embed,' +
+    '[contenteditable],[onclick],[tabindex]:not([tabindex^="-"])';
+  const nestedRoles = new Set(['article', 'listitem', 'button', 'link', 'checkbox', 'radio', 'summary', 'switch', 'tab',
+    'menuitem', 'option', 'slider', 'textbox', 'searchbox', 'spinbutton', 'combobox', 'listbox', 'treeitem', 'frame',
+    'form', 'clickable']);
   const encoder = new TextEncoder();
   const nodeRefs = new WeakMap();
   const snapshots = new Map();
+  let publishedSnapshot = null;
   const paintColors = new Map();
   const documentId = crypto.getRandomValues(new Uint32Array(3)).join('-');
   let colorContext;
@@ -47,7 +63,10 @@ const lemmaPageMap = (() => {
   const glyphInk = new Map();
   let inkContextSequence = 0;
   let backdropProbes;
+  let canvasProbes;
+  let dialogScope;
   let visibleFaces;
+  let screenshotFailure = 'not-called';
   const knownSecrets = new Set();
   let historyOverflow = false;
   let liveSecrets = new Set();
@@ -113,6 +132,7 @@ const lemmaPageMap = (() => {
       const summary = disclosureSummary(element);
       return summary ? [summary] : [];
     }
+    if (!pixels && routedFrame(element)) return [];
     if (element.localName === 'iframe') {
       // Firefox returns null for foreign origins and sandboxed opaque documents.
       const document = element.contentDocument;
@@ -122,10 +142,39 @@ const lemmaPageMap = (() => {
       const assigned = element.assignedNodes({ flatten: true });
       if (assigned.length) return assigned;
     }
-    return ((pixels ? pagePrivacy.shadowTree(element) : element.shadowRoot) ?? element).childNodes;
+    // Pixel and credential scans always see the complete shadow tree. Public
+    // maps must not disclose even the presence or metadata of a closed editor.
+    const shadow = pagePrivacy.shadowTree(element);
+    if (!pixels && shadow && !element.shadowRoot) {
+      if (!element.localName.includes('-') ||
+          shadow.querySelector('input, textarea, select, [contenteditable], [role="textbox"], [role="searchbox"]')) return [];
+    }
+    return (shadow ?? element).childNodes;
   }
 
-  function scan(root, frames, limit = MAX_INSPECTED, pixels = false) {
+  // The browser binds input to one frame at a time. A frame of the page therefore reports only its own document,
+  // and a web frame inside it answers for itself, readable or not. The top document maps readable frames itself.
+  function routedFrame(node) {
+    if (!window.top || window === window.top || !node.matches('iframe,frame')) return false;
+    let child = null;
+    try { child = node.contentDocument; } catch { /* Cross-origin. */ }
+    return !child || /^https?:$/.test(child.location.protocol);
+  }
+
+  // The outermost document around this frame that it can read. Its secrets can be repeated here.
+  function ancestorDocument() {
+    let found = null;
+    for (let win = window; win.top && win !== win.top;) {
+      win = win.parent;
+      let outer = null;
+      try { outer = win.document; } catch { /* Cross-origin. */ }
+      if (!outer?.documentElement) break;
+      found = outer;
+    }
+    return found;
+  }
+
+  function scan(root, frames, limit = MAX_INSPECTED, pixels = false, discoverClickables = false) {
     const nodes = [];
     // Siblings share ancestors. Reuse their foreground style checks only during this synchronous scan.
     const ordinaryForeground = new WeakSet();
@@ -157,15 +206,17 @@ const lemmaPageMap = (() => {
         if (!node.matches('script, style, template, noscript, head') && node.firstChild) hiddenTextRemoved++;
         continue;
       }
-      const role = roleOf(node);
+      const role = roleOf(node, discoverClickables && !pixels);
+      const container = role === 'clickable' ? containerOf(node) : null;
       const editable = pagePrivacy.editable(node);
       const privateInk = pixels && (branch.privateInk || sensitive || editable);
-      nodes.push({ node, frames: branch.frames, role, sensitive, privateInk });
+      nodes.push({ node, frames: branch.frames, role, sensitive, privateInk, ...(container && { container }) });
       if (!pixels && (sensitive || editable && node.localName !== 'select')) continue;
       stack.push({
         children: children(node, pixels)[Symbol.iterator](),
         frames: node.localName === 'iframe' ? [...branch.frames, node] : branch.frames,
-        textOwner: branch.textOwner || titleAttrRoles.has(role),
+        // A result that answers a tap still publishes its own text, as any other result does.
+        textOwner: branch.textOwner || titleAttrRoles.has(container ?? role),
         privateInk,
       });
     }
@@ -181,32 +232,69 @@ const lemmaPageMap = (() => {
     return !selectionPaints(doc) && !doc.defaultView?.CSS?.highlights?.size;
   }
 
+  // Only a single ordinary, opaque dialog in this top document has a paint
+  // order we can separate from the inert page. Never use this for pixels.
+  function ordinaryDialog(node, style) {
+    if (window !== window.top || node.getRootNode() !== document || node.namespaceURI !== HTML_NAMESPACE ||
+        !node.matches('dialog[open]:modal') || node.matches(':fullscreen, :popover-open') ||
+        !node.contains(document.activeElement) || hiddenAncestry(node) ||
+        !style || uncertainPaint(style) || paintColor(style.backgroundColor)?.alpha !== 255 ||
+        style.backgroundImage !== 'none' || node.getClientRects().length !== 1 ||
+        node.getAnimations({ subtree: true }).length) return false;
+    for (let ancestor = node; ancestor; ancestor = parentOf(ancestor)) {
+      if (pagePrivacy.editable(ancestor) || pagePrivacy.shadowTree(ancestor)) return false;
+    }
+    return true;
+  }
+
   function credentialState(paint, nativePicker) {
     if (historyOverflow) return null;
-    if (paint && (!pagePrivacy.canInspectShadows() || !documentPaintIsOrdinary(document))) return null;
+    if (paint && !pagePrivacy.canInspectShadows()) return null;
+    // A refused proof must still remember the credentials it can inspect.
+    // Otherwise removing a private control could reveal its echo on the next
+    // public read. Finish the same bounded walk, without accepting any paint.
+    let blockedPaint = paint && !documentPaintIsOrdinary(document);
+    // Local retention needs a complete top-level walk, including every possible editor.
+    let localPicture = window === window.top && !!paint;
     // A credential can be echoed in visible text even when its input lives in a hidden subtree.
     const secrets = new Set();
+    let dialog;
     const stack = [[document.documentElement][Symbol.iterator]()];
     let inspected = 0;
+    // The paint of a document around this one is not this document's to prove. Only its secrets are read.
+    let around = ancestorDocument(), outside = false;
     while (stack.length && inspected < MAX_CREDENTIAL_NODES) {
       const next = stack.at(-1).next();
       if (next.done) {
         stack.pop();
+        if (!stack.length && around) {
+          stack.push([around.documentElement][Symbol.iterator]());
+          around = null;
+          outside = true;
+        }
         continue;
       }
       const node = next.value;
       inspected++;
+      if (localPicture && node.matches('iframe,frame,object,embed')) localPicture = false;
       // Top-layer paint can escape hidden DOM ancestors. This walk visits
       // every connected author tree independently of the visible paint walk.
-      if (paint && node.isConnected) {
-        if (node.matches(node === nativePicker ? authorTopLayers : topLayerSelector)) return null;
+      if (paint && !outside && !blockedPaint && node.isConnected) {
         const win = pagePrivacy.ownerDocument(node).defaultView;
-        const style = (hasOverlayStyle || paint === 'pixels') && win?.getComputedStyle(node);
-        if (style?.overlay === 'auto') return null;
+        const topLayer = node.matches(node === nativePicker ? authorTopLayers : topLayerSelector);
+        const style = (hasOverlayStyle || paint === 'pixels' || topLayer) && win?.getComputedStyle(node);
+        if (topLayer || style?.overlay === 'auto') {
+          if (paint === 'drive' && !dialog && ordinaryDialog(node, style)) dialog = node;
+          else blockedPaint = true;
+        }
+        if (dialog?.contains(node) && (pagePrivacy.shadowTree(node) || node.matches('iframe,frame,object,embed') ||
+            pagePrivacy.sensitive(node) || node.matches('input[type="hidden" i]') && pagePrivacy.sensitiveMarker(node))) {
+          blockedPaint = true;
+        }
         // The map omits native editor values. Pixel capture also needs to
         // account for selection and propagated backgrounds outside their boxes.
         if (paint === 'pixels' && (!style || unboundedBackgroundImage(node, style, win) ||
-            node.matches('input,textarea') && node.selectionStart !== node.selectionEnd)) return null;
+            node.matches('input,textarea') && node.selectionStart !== node.selectionEnd)) blockedPaint = true;
       }
       if (pagePrivacy.sensitive(node) ||
           node.matches('input[type="hidden" i]') && pagePrivacy.sensitiveMarker(node)) {
@@ -228,15 +316,15 @@ const lemmaPageMap = (() => {
       if (node.childElementCount) stack.push(node.children[Symbol.iterator]());
       const root = pagePrivacy.shadowTree(node);
       if (root) {
-        if (paint && selectionPaints(root)) return null;
+        if (paint && !outside && selectionPaints(root)) blockedPaint = true;
         if (root.childElementCount) stack.push(root.children[Symbol.iterator]());
       }
       if (node.localName === 'template' && node.content.childElementCount) {
         stack.push(node.content.children[Symbol.iterator]());
       }
       const embedded = node.matches('iframe,frame') && node.contentDocument;
-      if (embedded?.documentElement) {
-        if (paint && !documentPaintIsOrdinary(embedded)) return null;
+      if (embedded?.documentElement && !(outside && embedded === document)) {
+        if (paint && !outside && !documentPaintIsOrdinary(embedded)) blockedPaint = true;
         stack.push([embedded.documentElement][Symbol.iterator]());
       }
     }
@@ -245,10 +333,16 @@ const lemmaPageMap = (() => {
       liveSecrets = secrets;
       liveRevision++;
     }
-    return { secrets: [...knownSecrets].sort((a, b) => b.length - a.length), historyRevision: knownSecrets.size, liveRevision };
+    if (blockedPaint) return null;
+    return { dialog, localPicture: localPicture && knownSecrets.size === 0, secrets: [...knownSecrets].sort((a, b) => b.length - a.length), historyRevision: knownSecrets.size, liveRevision };
   }
 
-  function redactionSecrets(paint) {
+  function redactionSecrets(paint, keySnapshot) {
+    const dialog = snapshots.get(keySnapshot)?.dialog;
+    if (dialog) {
+      const current = credentialState('drive');
+      return current?.dialog === dialog ? current.secrets : null;
+    }
     return credentialState(paint)?.secrets ?? null;
   }
 
@@ -288,15 +382,126 @@ const lemmaPageMap = (() => {
     return [...new Set([...baseline, ...companionValues])].sort((a, b) => b.length - a.length);
   }
 
-  function roleOf(element) {
+  function roleOf(element, discoverClickables = true, fromStructure = discoverClickables) {
+    const role = declaredRole(element);
+    if (role && !(fromStructure && structuralRoles.has(role))) return role;
+    return discoverClickables && clickable(element) && (!role || singleAction(element)) ? 'clickable' : role;
+  }
+
+  /** The structural role a `clickable` had before its own action was found, or null. */
+  function containerOf(element) {
+    const role = declaredRole(element);
+    return structuralRoles.has(role) ? role : null;
+  }
+
+  // Nothing inside may be a control or a result of its own: those keep their entries and their names.
+  function singleAction(element) {
+    let inspected = 0;
+    if (pagePrivacy.shadowTree(element)) return false;
+    for (const child of element.querySelectorAll('*')) {
+      if (++inspected > 128 || child.matches(NESTED_CONTROL) || pagePrivacy.shadowTree(child) ||
+          pagePrivacy.editable(child) || nestedRoles.has(roleOf(child, true, false))) return false;
+    }
+    return true;
+  }
+
+  function declaredRole(element) {
     const explicit = pagePrivacy.plain(element.getAttribute('role')).split(' ').find(role => knownRoles.has(role));
     if (explicit) return explicit;
     if (element.localName === 'input') return inputRoles[element.type] ?? 'textbox';
-    if (element.localName === 'a' && !element.hasAttribute('href')) return null;
-    const native = nativeRoles[element.localName];
+    const native = element.localName === 'a' && !element.hasAttribute('href') ? null : nativeRoles[element.localName];
     if (native) return native;
     if (element.isContentEditable) return 'textbox';
     return element.namespaceURI === HTML_NAMESPACE ? nativeContainerRoles[element.localName] ?? null : null;
+  }
+
+  // B48 Part D · privileged listener evidence. The answer comes from the browser's own event listener service,
+  // reached through the native-editor experiment (lemmaNativeListeners), never from anything the page can say.
+  // At most MAX_LISTENER_CHECKS nodes are asked per map; an unavailable query is no evidence at all.
+  const MAX_LISTENER_CHECKS = 3000;
+  let listenerChecks = 0;
+  let listenerMemo = new WeakMap();
+
+  function resetListenerEvidence() {
+    listenerChecks = 0;
+    listenerMemo = new WeakMap();
+  }
+
+  function nativeListener(node) {
+    const query = Object.getOwnPropertyDescriptor(globalThis, 'lemmaNativeListeners')?.value;
+    if (typeof query !== 'function') return false;
+    if (listenerMemo.has(node)) return listenerMemo.get(node);
+    if (listenerChecks >= MAX_LISTENER_CHECKS) return false;
+    listenerChecks++;
+    let found = false;
+    try { found = query(node) === true; } catch { found = false; }
+    listenerMemo.set(node, found);
+    return found;
+  }
+
+  function clickable(node) {
+    if (node.namespaceURI !== HTML_NAMESPACE || ['html', 'body'].includes(node.localName)) return false;
+    const win = pagePrivacy.ownerDocument(node).defaultView;
+    const view = win?.visualViewport;
+    const box = node.getBoundingClientRect();
+    if (!view || !(box.width > 0 && box.height > 0) ||
+        box.width * box.height > view.width * view.height / 2) return false;
+    if (node.hasAttribute('onclick') || node.hasAttribute('tabindex') && node.tabIndex >= 0 ||
+        // A label that wraps its own input adds nothing: the input is mapped as itself.
+        node.localName === 'label' && node.control?.localName === 'input' && !node.contains(node.control)) return true;
+    // A descendant can inherit a pointer cursor without having its own action.
+    // An inline declaration is direct evidence even when the parent is also a pointer.
+    const parent = parentOf(node);
+    if (win.getComputedStyle(node).cursor === 'pointer' &&
+        (!parent || win.getComputedStyle(parent).cursor !== 'pointer' || node.style.cursor === 'pointer')) return true;
+    if (!nativeListener(node)) return false;
+    // A delegated event listener on a group is not a separate control.
+    // Preserve direct evidence on the group (handled above), and do not
+    // consume the names of its independently actionable children.
+    for (const child of node.children) {
+      if (child.hasAttribute('onclick') || child.hasAttribute('tabindex') && child.tabIndex >= 0 ||
+          win.getComputedStyle(child).cursor === 'pointer' && win.getComputedStyle(node).cursor !== 'pointer') return false;
+    }
+    return true;
+  }
+
+  // Which elements the map names as `clickable` controls. Under a modal, nothing outside the dialog is one.
+  function namedControls(label) {
+    const dialog = dialogScope?.dialog;
+    const known = new WeakMap();
+    return node => {
+      if (!known.has(node)) known.set(node, (!dialog || dialog.contains(node)) && roleOf(node) === 'clickable' &&
+        Boolean(label(node, 'clickable', pagePrivacy.sensitive(node))));
+      return known.get(node);
+    };
+  }
+
+  function insideControl(node, isControl, root = null) {
+    while (node !== root && (node = parentOf(node))) if (isControl(node)) return true;
+    return false;
+  }
+
+  // The outer control has the action. A heading or a result inside it stays what it is.
+  function entryRole({ node, role, container }, isControl) {
+    return container && insideControl(node, isControl) ? container : role;
+  }
+
+  /**
+   * The role a new map would give a target that roleOf calls `clickable`. Every later check of a mapped element asks
+   * this with the names of liveNames, so the map and the check agree. A point or key target stands for its own action.
+   */
+  function clickableRole({ node, own }, names) {
+    return own ? 'clickable' : entryRole({ node, role: 'clickable', container: containerOf(node) }, namedControls(names));
+  }
+
+  function outerClickables(nodes, isControl, root) {
+    return nodes.filter(item => {
+      if (item.role !== 'clickable') return true;
+      if (!item.container) return !insideControl(item.node, isControl, root);
+      item.role = entryRole(item, isControl);
+      if (item.role !== 'clickable') delete item.container;
+      return true;
+    });
   }
 
   function textRange(node, includeWhitespace = false) {
@@ -370,6 +575,17 @@ const lemmaPageMap = (() => {
     return !inked;
   }
 
+  function inkContext(doc) {
+    let ink = inkContexts.get(doc);
+    if (!ink) {
+      const context = doc.createElement('canvas').getContext('2d', { willReadFrequently: true });
+      if (!context) return null;
+      ink = { context, id: ++inkContextSequence };
+      inkContexts.set(doc, ink);
+    }
+    return ink;
+  }
+
   function inkHidden(doc, style, text) {
     // Layout boxes come from advances, not from the glyphs a font draws. A
     // font can draw nothing, or draw its outlines far from the text's box.
@@ -382,13 +598,8 @@ const lemmaPageMap = (() => {
         style.fontVariationSettings && style.fontVariationSettings !== 'normal') return true;
     const characters = new Set(style.textTransform === 'none' ? shown
       : shown + shown.toUpperCase() + shown.toLowerCase());
-    let ink = inkContexts.get(doc);
-    if (!ink) {
-      const context = doc.createElement('canvas').getContext('2d', { willReadFrequently: true });
-      if (!context) return true;
-      ink = { context, id: ++inkContextSequence };
-      inkContexts.set(doc, ink);
-    }
+    const ink = inkContext(doc);
+    if (!ink) return true;
     const { context, id } = ink;
     if (!(parseFloat(style.fontSize) > 0)) return true;
     // Draw each glyph at a fixed size and require ink, all of it inside the
@@ -437,12 +648,15 @@ const lemmaPageMap = (() => {
       if (opaqueInterior(element, style, background, area)) baseColor = background;
       break;
     }
-    const layers = paintNear(parent, area, doc, text);
+    const layers = paintNear(parent, area, doc, text)?.filter(layer => !behindOpaqueFixedSibling(parent, area, layer, win));
     if (layers?.length === 0) {
       if (surface) return !baseColor || baseColor.rgb === color.rgb || !plainBackdropAncestors(surface, win);
       // A transparent frame shows the embedding page through its content box.
       const frame = win.frameElement;
       if (frame) {
+        // A frame whose color scheme differs from its element's gets an opaque
+        // canvas of its own instead of showing the embedding page.
+        if (usedScheme(doc.documentElement) !== usedScheme(frame)) return true;
         const projection = frameProjection(frame, false);
         const viewport = win.visualViewport;
         // Only a fragment already inside the child viewport has this precise
@@ -454,16 +668,77 @@ const lemmaPageMap = (() => {
         }
         return hiddenAgainstBackdrop(frame, frame.getBoundingClientRect(), color);
       }
-      const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
-      return !['normal', 'light', 'only light'].includes(scheme) || win.matchMedia('(forced-colors: active)').matches ||
-        (scheme === 'normal' && win.matchMedia('(prefers-color-scheme: dark)').matches) || color.rgb === '255,255,255';
+      return !whiteCanvas(doc) || color.rgb === '255,255,255';
     }
     // A native caption needs both its own contrasting face and evidence that
     // no other paint covers it. A shadow or pseudo can extend outside its host.
-    if (surface === parent && baseColor && baseColor.rgb !== color.rgb && nativeFace(parent, win) &&
+    if (surface === parent && baseColor && baseColor.rgb !== color.rgb &&
+        (nativeFace(parent, win) || win.getComputedStyle(parent).position === 'sticky') &&
         layers?.every(layer => !parent.contains(layer.node)) &&
         (aboveFlow(parent, layers, win) || visibleFaces?.has(parent))) return false;
     return !contrastingBackdrop(parent, area, surface ?? doc.documentElement, color, win, layers);
+  }
+
+  function systemCanvasIsWhite(doc) {
+    const context = inkContext(doc)?.context;
+    if (!context) return false;
+    // A context created in the document resolves this color with the scheme
+    // that the document's default canvas uses.
+    context.fillStyle = '#000';
+    context.fillStyle = 'Canvas';
+    return context.fillStyle === '#ffffff';
+  }
+
+  function usedScheme(element) {
+    const doc = pagePrivacy.ownerDocument(element);
+    const win = doc.defaultView;
+    const names = win.getComputedStyle(element).colorScheme.split(' ');
+    const light = names.includes('light');
+    if (names.includes('dark')) return light && !win.matchMedia('(prefers-color-scheme: dark)').matches ? 'light' : 'dark';
+    return light || systemCanvasIsWhite(doc) ? 'light' : 'dark';
+  }
+
+  // A page without a background of its own shows the default canvas. Dark mode
+  // alone leaves it white. A page can opt in with a style or a meta element,
+  // and the meta element does not change the root's computed value.
+  function whiteCanvas(doc) {
+    canvasProbes ??= new WeakMap();
+    if (!canvasProbes.has(doc)) {
+      const win = doc.defaultView;
+      const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
+      // Another origin's page can show through a frame, so dark mode stays unproved there.
+      const mayTurnDark = () => win.matchMedia('(prefers-color-scheme: dark)').matches &&
+        (win.top && win !== win.top || doc.querySelector('meta[name="color-scheme" i]'));
+      canvasProbes.set(doc, ['normal', 'light', 'only light'].includes(scheme) &&
+        !win.matchMedia('(forced-colors: active)').matches &&
+        (scheme !== 'normal' || systemCanvasIsWhite(doc) && !mayTurnDark()));
+    }
+    return canvasProbes.get(doc);
+  }
+
+  // Ignore a lower fixed sibling only when an opaque upper fixed stacking context
+  // proves it cannot paint over the glyphs. Unknown, generated and top-layer paint stay.
+  function behindOpaqueFixedSibling(parent, area, layer, win) {
+    if (layer.unknown || layer.generated || layer.decoration || layer.text || layer.hole) return false;
+    const body = win.document.body;
+    let front = parent;
+    while (front && front.parentElement !== body) front = parentOf(front);
+    let behind = layer.node;
+    while (behind && behind.parentElement !== body) behind = parentOf(behind);
+    if (!front || !behind || front === behind) return false;
+    const frontStyle = win.getComputedStyle(front);
+    const backStyle = win.getComputedStyle(behind);
+    if (frontStyle.position !== 'fixed' || backStyle.position !== 'fixed' ||
+        frontStyle.opacity !== '1' || uncertainPaint(frontStyle) || uncertainPaint(backStyle) ||
+        frontStyle.zIndex === 'auto' || backStyle.zIndex === 'auto' ||
+        !Number.isInteger(Number(frontStyle.zIndex)) || !Number.isInteger(Number(backStyle.zIndex)) ||
+        Number(frontStyle.zIndex) <= Number(backStyle.zIndex) ||
+        !opaqueInterior(front, frontStyle, paintColor(frontStyle.backgroundColor), area)) return false;
+    for (let node = layer.node; node && node !== behind; node = parentOf(node)) {
+      const style = win.getComputedStyle(node);
+      if (node.matches(topLayerSelector) || style.overlay === 'auto') return false;
+    }
+    return true;
   }
 
   function nativeFace(node, win) {
@@ -473,12 +748,14 @@ const lemmaPageMap = (() => {
 
   function aboveFlow(face, layers, win) {
     const doc = win.document;
-    if (face.parentNode !== doc.body || win.getComputedStyle(face).position !== 'fixed' ||
+    if (face.parentNode !== doc.body || !['fixed', 'sticky'].includes(win.getComputedStyle(face).position) ||
         !plainBackdropAncestors(face, win)) return false;
     // A viewport-fixed control paints after ordinary in-flow backgrounds,
     // including a replaced iframe. Positioned and isolated paint need a witness.
     return layers.every(layer => {
-      if (layer.unknown || layer.generated || layer.decoration || layer.node.getRootNode() !== doc) return false;
+      // Plain in-flow border decoration is still behind an opaque sticky foreground.
+      if (layer.unknown || layer.generated || layer.decoration && win.getComputedStyle(face).position !== 'sticky' ||
+          layer.node.getRootNode() !== doc) return false;
       for (let node = layer.node; node; node = parentOf(node)) {
         const style = win.getComputedStyle(node);
         if (style.position !== 'static' || style.zIndex !== 'auto' || style.isolation !== 'auto' ||
@@ -535,20 +812,67 @@ const lemmaPageMap = (() => {
     return false;
   }
 
+  // A long listing can contribute thousands of paint layers. Keep their original order
+  // and summarize consecutive groups once per backdrop inventory. A group with any
+  // unbounded layer must still be checked for every fragment.
+  function groupPaintLayers(boxes) {
+    if (!boxes?.length) return boxes;
+    const groups = [];
+    // Balance the number of groups visited against the cost of scanning one group.
+    const size = Math.ceil(Math.sqrt(boxes.length));
+    for (let i = 0; i < boxes.length; i += size) {
+      const layers = boxes.slice(i, i + size);
+      let top = Infinity, bottom = -Infinity;
+      for (const { rect } of layers) {
+        if (!rect) {
+          top = -Infinity;
+          bottom = Infinity;
+          break;
+        }
+        top = Math.min(top, rect[1]);
+        bottom = Math.max(bottom, rect[3]);
+      }
+      groups.push({ top, bottom, layers });
+    }
+    return groups;
+  }
+
   function paintNear(parent, area, doc, text) {
     if (!backdropProbes) {
       // Reuse paint evidence within one synchronous map read, including its labels.
       backdropProbes = new WeakMap();
-      queueMicrotask(() => { backdropProbes = null; });
+      queueMicrotask(() => { backdropProbes = canvasProbes = null; });
     }
-    if (!backdropProbes.has(doc)) backdropProbes.set(doc, backdropBoxes(doc));
-    const boxes = backdropProbes.get(doc);
-    if (!boxes) return null;
+    if (!backdropProbes.has(doc)) backdropProbes.set(doc, groupPaintLayers(backdropBoxes(doc)));
+    const groups = backdropProbes.get(doc);
+    if (!groups) return null;
     const ancestors = new Set();
     for (let element = parent; element; element = parentOf(element)) ancestors.add(element);
-    return boxes.filter(layer => (layer.text ? layer.text !== text :
+    const dialog = dialogScope?.dialog;
+    const insideDialog = dialog?.contains(parent);
+    if (dialog && !insideDialog && !dialogScope.review) return null;
+    const overlaps = layer => (!dialog || dialog.contains(layer.node) === insideDialog) &&
+      !(insideDialog && layer.outline && layer.node === parent && insideFocusRing(parent, area)) &&
+      (layer.text ? layer.text !== text :
       layer.decoration || layer.generated || layer.unknown || !ancestors.has(layer.node)) &&
-      (!layer.rect || intersect(area, layer.rect)) && (!layer.hole || !inside(area, layer.hole)));
+      (!layer.rect || intersect(area, layer.rect)) && (!layer.hole || !inside(area, layer.hole));
+    const near = [];
+    for (const { top, bottom, layers } of groups) {
+      if (area[3] <= top || area[1] >= bottom) continue;
+      for (const layer of layers) if (overlaps(layer)) near.push(layer);
+    }
+    return near;
+  }
+
+  // A native button can take focus on showModal(). An automatic ring
+  // outside its caption must not erase a human-check or submit label.
+  // Keep every other outline, including a neighbour's and inset rings.
+  function insideFocusRing(node, area) {
+    if (node !== document.activeElement || !nativeFace(node, window) || node.getClientRects().length !== 1) return false;
+    const style = window.getComputedStyle(node);
+    if (style.outlineStyle !== 'auto' || style.outlineOffset !== '0px' || !(parseFloat(style.outlineWidth) <= 2)) return false;
+    const { left, top, right, bottom } = node.getBoundingClientRect();
+    return inside(area, [left + 2, top + 2, right - 2, bottom - 2]);
   }
 
   function contrastingBackdrop(parent, area, background, color, win, layers) {
@@ -580,7 +904,8 @@ const lemmaPageMap = (() => {
   function plainBackdropAncestors(element, win) {
     for (let current = element; current; current = parentOf(current)) {
       const style = win.getComputedStyle(current);
-      const clipsFace = current === element && current.localName === 'input' && clipsOverflow(style);
+      const clipsFace = (current === element && current.localName === 'input' || current === dialogScope?.dialog) &&
+        clipsOverflow(style);
       if (uncertainPaint(style) || !clipsFace && (style.overflowX !== 'visible' || style.overflowY !== 'visible')) return false;
     }
     return true;
@@ -645,7 +970,8 @@ const lemmaPageMap = (() => {
         (style.overflowX !== 'visible' || style.overflowY !== 'visible');
       const knownOverflow = overflow && (isSvgViewport(node) ? clipsSvgViewport(style) : clipsOverflow(style));
       const skippedContents = style.contentVisibility === 'hidden';
-      const unknown = topLayer || skippedContents || uncertainPaint(style, false) || overflow && !knownOverflow;
+      const unknown = topLayer && node !== dialogScope?.dialog || skippedContents ||
+        uncertainPaint(style, false) || overflow && !knownOverflow;
       if (unknown) boxes.push({ node, rect: clip, unknown });
       const painted = restrictPaint(rect, clip);
       // Opacity changes compositing but does not expand ink. Descendant boxes,
@@ -663,7 +989,8 @@ const lemmaPageMap = (() => {
       }
       if (style.outlineStyle !== 'none') {
         const outset = Math.max(0, parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset));
-        boxes.push({ node, rect: restrictPaint([left - outset, top - outset, right + outset, bottom + outset], clip), decoration: true });
+        boxes.push({ node, rect: restrictPaint([left - outset, top - outset, right + outset, bottom + outset], clip),
+          decoration: true, outline: true });
       }
       const replaced = hasReplacementContent(style) || isNativeButtonInput(node) ||
         node.matches('canvas, img, iframe, svg, video, object, embed');
@@ -689,6 +1016,14 @@ const lemmaPageMap = (() => {
         if (emptyGeneratedContent(pseudo) && !paintsEmptyBox(pseudo)) continue;
         const pseudoClip = kind === '::marker' || pseudo.position === 'fixed' ? fixed :
           pseudo.position === 'absolute' ? absolute : flow;
+        const altBoxes = altTextBoxes(node, style, kind, pseudo);
+        if (altBoxes) {
+          for (const box of altBoxes) {
+            if (++inspected > MAX_CREDENTIAL_NODES) return null;
+            boxes.push({ node, rect: restrictPaint(box, pseudoClip), unknown: true, generated: true });
+          }
+          continue;
+        }
         const layer = canvasBackdrop(node, style, kind, pseudo, doc);
         boxes.push(layer ?? { node, rect: pseudoClip, unknown: true, generated: true });
       }
@@ -942,6 +1277,11 @@ const lemmaPageMap = (() => {
     return visible?.map((position, index) => position - (index % 2 === 0 ? view.left : view.top)) ?? null;
   }
 
+  function whereInView(node, frames, view, pageRect) {
+    if (viewportRect(node, frames, view)) return 'in_view';
+    return pageRect && pageRect[3] <= view.top ? 'above' : 'below';
+  }
+
   function textFlow(node, cache) {
     const parent = parentOf(node);
     if (!parent) return null;
@@ -1001,7 +1341,8 @@ const lemmaPageMap = (() => {
       if (parent && parent === ancestor.parentElement && !parent.shadowRoot && pagePrivacy.shadowTree(parent)) return null;
       if (ancestor.nodeType !== Node.ELEMENT_NODE || fixed) continue;
       const style = win.getComputedStyle(ancestor);
-      fixed = style.position === 'fixed' && style.display !== 'contents';
+      // A stuck element uses viewport paint bounds while remaining in document flow.
+      fixed = ['fixed', 'sticky'].includes(style.position) && style.display !== 'contents';
     }
     const rootStyle = win.getComputedStyle(doc.documentElement);
     const bodyStyle = doc.body?.localName === 'body' ? win.getComputedStyle(doc.body) : null;
@@ -1428,12 +1769,25 @@ const lemmaPageMap = (() => {
     const ref = refFor(node);
     if (!role) return { ref, role: 'text', name: item.text };
     const entry = { ref, role, name: nameOf(node, role, sensitive, secrets, runs) };
+    if (item.container) {
+      entry.container = item.container;
+      // A control is named by all its text. A result is named only by a label of its own.
+      if (nameOf(node, item.container, sensitive, secrets, runs)) entry.labelled = true;
+    }
     const states = {};
     if (node.matches(':disabled,[aria-disabled="true"]')) states.disabled = true;
     if (node.matches('[readonly],[aria-readonly="true"]')) states.readonly = true;
     if (node.getRootNode().activeElement === node) states.focused = true;
     if ('checked' in node && ['checkbox', 'radio'].includes(node.type)) states.checked = node.checked;
     if (node.localName === 'option') states.selected = node.selected;
+    if (node.localName === 'summary' && node.parentElement?.localName === 'details') {
+      states.expanded = node.parentElement.open;
+    }
+    if ('required' in node && node.required) states.required = true;
+    // Native validity of a secret field can reveal information about its value.
+    if (!sensitive && node.validity && !node.validity.valid) states.invalid = true;
+    if (!sensitive && ['true', 'grammar', 'spelling'].includes(node.getAttribute('aria-invalid'))) states.invalid = true;
+    if (!sensitive && !('invalid' in states) && node.getAttribute('aria-invalid') === 'false') states.invalid = false;
     for (const key of ['checked', 'expanded', 'pressed', 'selected', 'required']) {
       const value = node.getAttribute('aria-' + key);
       if (!(key in states) && ['true', 'false', 'mixed'].includes(value)) {
@@ -1446,6 +1800,11 @@ const lemmaPageMap = (() => {
       !pagePrivacy.containsCredential(token, secrets.map(secret => secret.toLowerCase()))).join(' ');
     if (autocomplete) entry.autocomplete = autocomplete;
     if (node.localName === 'input' || node.localName === 'button') entry.type = node.type;
+    // A locally mapped child is still a child. Supply the same screened frame
+    // origin the native file classifier uses for a stitched control.
+    if (entry.type === 'file' && item.frames.length && location.protocol === 'https:' &&
+        pagePrivacy.ownerDocument(node).location.origin === location.origin &&
+        pagePrivacy.safeUrl(location.origin, null, secrets)) entry.frame = location.origin;
     if (sensitive) entry.value = pagePrivacy.MASK;
     if (node.localName === 'select' && !sensitive && usesNativeOptionLabels(node)) {
       entry.options = visibleOptions(node).map(option => ({
@@ -1454,7 +1813,7 @@ const lemmaPageMap = (() => {
       }));
     }
     if (role === 'link') entry.href = pagePrivacy.safeUrl(node.href, node.baseURI, secrets);
-    if (node.localName === 'iframe') entry.opaque = !node.contentDocument;
+    if (node.localName === 'iframe') entry.opaque = routedFrame(node) || !node.contentDocument;
     const form = node.form || (node.localName === 'form' ? node : null);
     if (form) {
       const { action, method } = pagePrivacy.formDetails(form, node);
@@ -1468,6 +1827,7 @@ const lemmaPageMap = (() => {
     for (const [snapshotId, version] of versions) {
       const item = version?.targets.get(ref);
       if (!item?.node.isConnected || item.node.nodeType !== Node.ELEMENT_NODE || hiddenAncestry(item.node)) continue;
+      if (version.dialog && (!version.dialog.matches('dialog[open]:modal') || !version.dialog.contains(item.node))) continue;
       const select = item.node.localName === 'option' ? item.node.closest('select') : null;
       if (select && (pagePrivacy.sensitive(select) || !usesNativeOptionLabels(select))) continue;
       let parentDocument = document;
@@ -1479,7 +1839,7 @@ const lemmaPageMap = (() => {
         }
         parentDocument = frame.contentDocument;
       }
-      if (valid && parentDocument === pagePrivacy.ownerDocument(item.node)) return { ...item, snapshotId };
+      if (valid && parentDocument === pagePrivacy.ownerDocument(item.node)) return { ...item, snapshotId, dialog: version.dialog };
     }
     return null;
   }
@@ -1591,59 +1951,340 @@ const lemmaPageMap = (() => {
     });
   }
 
-  function readMap({ scope = 'viewport', element, sinceLast, snapshot, semanticOnly = false, companion = false } = {}) {
+  // The iframe's content box in this document's viewport, through every readable frame around it, or null when one of
+  // them is transformed or empty.
+  function frameContentBox(iframe, view) {
+    let box = ownContentBox(iframe);
+    for (const outer of (embeddingFrames(iframe) ?? [null]).reverse()) {
+      const around = box && outer && ownContentBox(outer);
+      box = around ? box.map((edge, index) => edge + around[index % 2]) : null;
+    }
+    return box?.map((edge, index) => edge - (index % 2 ? view.top : view.left)) ?? null;
+  }
+
+  // The part of that content box which the readable frames around the iframe let through.
+  function frameClip(iframe, view) {
+    let clip = frameContentBox(iframe, view);
+    for (const outer of embeddingFrames(iframe) ?? []) {
+      const around = clip && frameContentBox(outer, view);
+      clip = around ? intersect(clip, around) : null;
+    }
+    return clip;
+  }
+
+  // The content box of an iframe in the viewport of the document that holds it.
+  function ownContentBox(iframe) {
+    const box = iframe.getBoundingClientRect();
+    if (!(box.width > 0 && box.height > 0) || Math.abs(box.width - iframe.offsetWidth) > 1 ||
+        Math.abs(box.height - iframe.offsetHeight) > 1) return null;
+    const win = pagePrivacy.ownerDocument(iframe).defaultView;
+    const style = win.getComputedStyle(iframe);
+    for (let node = iframe; node; node = parentOf(node)) {
+      const current = node === iframe ? style : win.getComputedStyle(node);
+      if (['transform', 'rotate', 'translate', 'scale', 'perspective'].some(key => current[key] && current[key] !== 'none') ||
+          Number.parseFloat(current.zoom) > 0 && Number.parseFloat(current.zoom) !== 1) return null;
+    }
+    const padding = name => Number.parseFloat(style[name]) || 0;
+    const left = box.left + iframe.clientLeft + padding('paddingLeft');
+    const top = box.top + iframe.clientTop + padding('paddingTop');
+    const width = iframe.clientWidth - padding('paddingLeft') - padding('paddingRight');
+    const height = iframe.clientHeight - padding('paddingTop') - padding('paddingBottom');
+    return width > 0 && height > 0 ? [left, top, left + width, top + height] : null;
+  }
+
+  // A frame's entries were screened by that frame's own document. This document screens them again with its own
+  // credentials, represents unproved nested frames without a name or origin from the child, and keeps only public fields.
+  function frameElements(elements, secrets) {
+    if (!Array.isArray(elements)) return [];
+    const clean = value => typeof value === 'string' ? pagePrivacy.clean(value, secrets) : value;
+    const kept = [];
+    for (const entry of elements) {
+      if (!entry || typeof entry !== 'object' || typeof entry.ref !== 'string') continue;
+      if (entry.role === 'frame') {
+        kept.push({ ref: entry.ref, role: 'frame', unreadable: true, rect: entry.rect });
+        if (kept.length >= 150) break;
+        continue;
+      }
+      const copy = { ref: entry.ref, role: String(entry.role),
+        name: entry.masked === true ? pagePrivacy.MASK : clean(entry.name ?? '') };
+      for (const key of ['type', 'autocomplete', 'where', 'rect', 'states', 'value', 'href']) {
+        if (entry[key] !== undefined) copy[key] = key === 'value' || key === 'href' ? clean(entry[key]) : entry[key];
+      }
+      if (structuralRoles.has(entry.container)) {
+        copy.container = entry.container;
+        if (entry.labelled === true) copy.labelled = true;
+      }
+      if (Array.isArray(entry.options)) {
+        copy.options = entry.options.map(option => ({ ...option, name: clean(option.name ?? '') }));
+      }
+      kept.push(copy);
+      if (kept.length >= 150) break;
+    }
+    return kept;
+  }
+
+  // Screens the reports of the frames inside this one with this document's own values, and the reports inside those.
+  // Only the refs of the entries to cover are returned, or null for a frame that cannot be screened.
+  function nestedRepeats(reports) {
+    const secrets = credentialState()?.secrets;
+    if (!secrets || !Array.isArray(reports)) return null;
+    const lower = secrets.map(secret => secret.toLowerCase());
+    const tight = text => text.replace(/\s/gu, '');
+    const whole = secrets.map(tight).filter(Boolean);
+    return reports.map(report => {
+      const frame = currentTarget(report?.ref)?.node;
+      const parts = frame && spreadSecrets(frame, secrets);
+      if (!parts) return null;
+      const repeats = text => Boolean(text) && (pagePrivacy.containsCredential(text, secrets) ||
+        whole.some(secret => tight(text).includes(secret)) || !parts.reduce((rest, part) => rest.replaceAll(part, ' '), text).trim() ||
+        // A name is cut at 160 characters, perhaps inside a value.
+        text.length >= 160 && parts.some(part => text.includes(part) || part.includes(text)));
+      const screen = ({ elements, children }) => Array.isArray(elements) ? {
+        repeats: elements.filter(entry => [entry.name, ...(entry.options ?? []).map(option => option.name)].some(repeats) ||
+          entry.href && !pagePrivacy.safeUrl(entry.href, null, secrets) ||
+          pagePrivacy.containsCredential(entry.autocomplete, lower)).map(entry => entry.ref),
+        children: children.map(screen),
+      } : null;
+      return screen(report);
+    });
+  }
+
+  // The texts of a readable frame that renderedRuns masks for these values, as it does in this document. Null when that
+  // frame cannot be inspected in full.
+  function spreadSecrets(frame, secrets) {
+    const parts = new Set();
+    const documents = secrets.length && frame.contentDocument ? [frame.contentDocument] : [];
+    glyphInk.clear();
+    for (const doc of documents) {
+      if (!doc.documentElement) continue;
+      const { nodes, limited } = scan(doc.documentElement, []);
+      if (limited) return null;
+      const held = renderedRuns(nodes, secrets), ordinary = renderedRuns(nodes, []);
+      for (const { node } of nodes) {
+        if (node.nodeType !== Node.TEXT_NODE) {
+          if (routedFrame(node) && node.contentDocument) documents.push(node.contentDocument);
+        } else if (held.byNode.get(node)?.masked && !ordinary.byNode.get(node)?.masked) parts.add(pagePrivacy.plain(node.data));
+      }
+    }
+    parts.delete('');
+    return [...parts].sort((a, b) => b.length - a.length);
+  }
+
+  function screenedFrame(report, secrets, depth = 1) {
+    if (!report || depth > 4) return null;
+    const origin = report.origin && pagePrivacy.safeUrl(report.origin, null, secrets) ? report.origin : null;
+    return { frameId: report.frameId, origin, documentId: report.documentId, snapshot: report.reply?.id,
+      elements: frameElements(report.reply?.elements, secrets), ref: report.ref, box: report.box, clip: report.clip,
+      children: Array.isArray(report.children) ? report.children.slice(0, 16)
+        .map(child => screenedFrame(child, secrets, depth + 1)).filter(Boolean) : [] };
+  }
+
+  // Paint inventories are synchronous and local to the current layer. In
+  // particular, a private classifier read must not seed a later public label.
+  function withDialog(dialog, review, read) {
+    if (!dialog) return read();
+    const previous = dialogScope;
+    const probes = backdropProbes;
+    dialogScope = { dialog, review };
+    backdropProbes = null;
+    try { return read(); }
+    finally { dialogScope = previous; backdropProbes = probes; }
+  }
+
+  function readMap(options = {}) {
+    if (options.personalProof && !options.personalProof()) throw new Error('personal-read-expired');
+    const credentials = credentialState(options.companion ? 'map' : 'drive');
+    if (!credentials) throw new Error('page-redaction-unavailable');
+    return withDialog(credentials.dialog, options.semanticOnly, () => buildMap(options, credentials));
+  }
+
+  function buildMap({ scope = 'viewport', element, sinceLast, snapshot, semanticOnly = false, companion = false, screenshotMarks = false,
+    frameReports = [], personalProof, contentOnly = false, frameIdOf = null }, credentials) {
     // Capture fresh glyph evidence even after an asynchronous visibility probe.
     glyphInk.clear();
+    resetListenerEvidence();
     if (!['viewport', 'page', 'element'].includes(scope)) throw new Error('invalid-scope');
     const anchor = scope === 'element' ? currentTarget(element, snapshot) : null;
     if (scope === 'element' && !anchor) throw new Error('missing-element');
-    const credentials = credentialState('map');
-    if (!credentials) throw new Error('page-redaction-unavailable');
-    const { historyRevision, liveRevision } = credentials;
+    const { dialog, historyRevision, liveRevision } = credentials;
+    // A public modal map omits the inert page. Mark it incomplete so
+    // ReviewPageCheck still inspects the entire document before any action.
+    const modalOnly = dialog && !semanticOnly;
+    if (modalOnly && anchor && !dialog.contains(anchor.node)) throw new Error('missing-element');
     const secrets = companion ? companionSecrets(undefined, credentials.secrets) : credentials.secrets;
     if (!secrets) throw new Error('page-redaction-unavailable');
-    const { nodes, hiddenTextRemoved, limited } = scan(document.documentElement, []);
-    const subtree = anchor && scan(anchor.node, anchor.frames);
+    const { nodes, hiddenTextRemoved, limited } = scan(modalOnly ? dialog : document.documentElement,
+      [], MAX_INSPECTED, false, !companion);
+    const subtree = anchor && scan(anchor.node, anchor.frames, MAX_INSPECTED, false, !companion);
     const runs = renderedRuns(nodes, secrets, false, limited);
     const view = viewport();
+    const isControl = namedControls((node, role, sensitive) => nameOf(node, role, sensitive, secrets, runs));
+    const candidates = outerClickables(subtree?.nodes ?? nodes, isControl, anchor?.node);
+    // A visible label that only forwards activation to its visible input is an alias,
+    // not a second identically named action. Preserve labels with their own name or
+    // handler, and labels that are the only reachable control in this view.
+    const mappedControls = new Map(candidates.filter(item => item.role && item.node.nodeType === Node.ELEMENT_NODE)
+      .map(item => [item.node, item]));
+    const distinctCandidates = semanticOnly || companion ? candidates : candidates.filter(item => {
+      const label = item.node;
+      if (item.role !== 'clickable' || label.localName !== 'label' || label.hasAttribute('onclick') ||
+          label.hasAttribute('tabindex') || nativeListener(label)) return true;
+      const control = mappedControls.get(label.control);
+      if (!control || !viewportRect(label, item.frames, view) ||
+          !viewportRect(control.node, control.frames, view)) return true;
+      const name = nameOf(label, item.role, item.sensitive, secrets, runs);
+      return !name || name !== nameOf(control.node, control.role, control.sensitive, secrets, runs);
+    });
     const targets = new Map();
     const map = {
       id: documentId + ':' + (++sequence), scope, element: anchor ? element : null,
       sinceLast: null, url: pagePrivacy.safeUrl(location.href, null, secrets),
       originVisible: Boolean(pagePrivacy.safeUrl(location.origin, null, secrets)),
       title: pagePrivacy.clean(document.title, secrets), untrusted: true, hiddenTextRemoved,
-      truncated: limited || Boolean(subtree?.limited), elements: [], removed: [],
+      truncated: Boolean(modalOnly) || limited || Boolean(subtree?.limited), elements: [], removed: [],
     };
     // Reserve space for the false/true truncation change and separators.
     let used = tokens(JSON.stringify(map)) + 2;
-    for (const item of semanticOnly ? nodes : mappedItems(subtree?.nodes ?? nodes, secrets, runs, scope, view)) {
+    const buckets = { in_view: [], below: [], above: [] };
+    const reviewItems = [];
+    const frameRoutes = new Map();
+    const byNode = new Map(frameReports.map(report => [report.node, report]));
+    const frameMaps = typeof lemmaFrameMaps === 'undefined' ? null : lemmaFrameMaps;
+    const viewBox = [0, 0, view.width, view.height];
+    const embeddings = [];
+    for (const item of semanticOnly ? candidates : mappedItems(distinctCandidates, secrets, runs, scope, view)) {
       if (semanticOnly && !item.role) continue;
       if (item.node.nodeType !== Node.TEXT_NODE && !item.role && item !== anchor && item.node !== anchor?.node) continue;
-      if (item.node.nodeType !== Node.TEXT_NODE && (!visiblePageRect(item.node, item.frames) ||
-          scope === 'viewport' && !viewportRect(item.node, item.frames, view))) continue;
-      const entry = item.role || item.node.nodeType === Node.TEXT_NODE
+      const pageRect = item.node.nodeType === Node.TEXT_NODE ? item.pageRect : visiblePageRect(item.node, item.frames);
+      if (!pageRect) continue;
+      const where = whereInView(item.node, item.frames, view, pageRect);
+      if (scope === 'viewport' && where !== 'in_view') continue;
+      if (semanticOnly) {
+        reviewItems.push({ item, where });
+        continue;
+      }
+      const candidate = { item, where };
+      (contentOnly ? reviewItems : buckets[where]).push(candidate);
+      if (item.role !== 'frame' || item.node.localName !== 'iframe' || item.node.contentDocument) continue;
+
+      const report = byNode.get(item.node);
+      const contentBox = report?.reply && frameMaps ? frameContentBox(item.node, view) : null;
+      const clip = contentBox && frameClip(item.node, view);
+      const staged = contentBox ? frameMaps.stageTree(screenedFrame(report, secrets), contentBox, clip ?? contentBox,
+        () => 'e' + (++refSequence)) : null;
+      if (!staged) {
+        candidate.unreadable = frameMaps ? frameMaps.unreadable(report?.origin).label : 'Frame (not readable)';
+        continue;
+      }
+      for (const child of staged.entries) {
+        const shown = child.rect && clip && intersect(child.rect, clip);
+        const visible = shown && intersect(shown, viewBox);
+        child.where = child.rect ? (visible ? 'in_view' : child.rect[3] <= 0 ? 'above' : 'below') : where;
+        if (scope === 'viewport' && child.where !== 'in_view') continue;
+        if (screenshotMarks && visible) child.rect = visible;
+        else delete child.rect;
+        (contentOnly ? reviewItems : buckets[child.where]).push({ child, node: item.node, bindings: staged.bindings });
+      }
+    }
+    // Top-document and authenticated frame entries share each band and the same token budget.
+    // Semantic review retains its original order.
+    const ordered = semanticOnly || contentOnly ? reviewItems : [...buckets.in_view, ...buckets.below, ...buckets.above];
+    for (const { item, where, child, node, bindings, unreadable } of ordered) {
+      const entry = child ?? (item.role || item.node.nodeType === Node.TEXT_NODE
         ? describe(item, secrets, runs)
-        : { ref: refFor(item.node), role: 'region', name: nameOf(item.node, 'region', false, secrets, runs) };
+        : { ref: refFor(item.node), role: 'region', name: nameOf(item.node, 'region', false, secrets, runs) });
       if (entry.role === 'text' && !entry.name) continue;
-      const cost = tokens(JSON.stringify(entry)) + 1;
+      if (!child) {
+        if (unreadable) {
+          entry.name = unreadable;
+          entry.unreadable = true;
+        }
+        if (semanticOnly && dialog?.contains(item.node) && dialogReviewRoles.has(entry.role) &&
+            !provedDialogLabel(entry.name)) map.truncated = true;
+        if (screenshotMarks && item.node.nodeType === Node.ELEMENT_NODE) {
+          const rect = viewportRect(item.node, item.frames, view);
+          if (rect) entry.rect = rect;
+        }
+        if (!semanticOnly && entry.role !== 'text') entry.where = where;
+        if (semanticOnly && entry.role === 'clickable') {
+          entry.role = 'button';
+          entry.type = 'button';
+        }
+      }
+      // The settlement digest never leaves as a map, so the size of a map must not decide what it covers.
+      const cost = contentOnly ? 0 : tokens(JSON.stringify(entry)) + 1;
       if (used + cost > MAX_TOKENS) {
         map.truncated = true;
         break;
       }
       used += cost;
       map.elements.push(entry);
+      if (child) {
+        for (const ref of [entry.ref, ...(entry.options ?? []).map(option => option.ref)]) {
+          const binding = bindings.get(ref);
+          if (binding) frameRoutes.set(ref, { ...binding, node });
+        }
+        continue;
+      }
       targets.set(entry.ref, item);
+      if (frameIdOf && entry.role === 'frame' && entry.opaque === true && !item.frames.length && embeddings.length < 16) {
+        const frameId = frameIdOf(item.node);
+        const box = frameContentBox(item.node, view);
+        const clip = viewportRect(item.node, [], view);
+        if (frameId > 0 && box && clip) embeddings.push({ ref: entry.ref, frameId, box, clip });
+      }
       if (entry.options) {
         for (const option of visibleOptions(item.node)) {
           targets.set(refFor(option), { node: option, frames: item.frames });
         }
       }
     }
-    const serialized = new Map(map.elements.map(entry => [entry.ref, JSON.stringify(entry)]));
+    // A heading can repeat an editor's accessible name verbatim. Keep both
+    // entries, but place the unique actionable match first within its band.
+    // Never substitute one ref for another when handling an input operation.
+    if (!semanticOnly && !companion && !contentOnly) {
+      for (const heading of map.elements.filter(entry => (entry.container ?? entry.role) === 'heading' && entry.name)) {
+        const matches = map.elements.filter(entry => ['textbox', 'searchbox'].includes(entry.role) &&
+          entry.name === heading.name && entry.where === heading.where && !entry.states?.disabled);
+        if (matches.length !== 1) continue;
+        const start = map.elements.indexOf(heading);
+        const end = map.elements.indexOf(matches[0]);
+        if (start < end) {
+          map.elements.splice(start, 1);
+          map.elements.splice(end, 0, heading);
+        }
+      }
+    }
+    if (personalProof && !personalProof()) throw new Error('personal-read-expired');
+    if (!semanticOnly && screenshotMarks) map.frames = frameBoxes(frameReports);
+    if (frameIdOf) map.embeddings = embeddings;
+    if (contentOnly) return map;
+    // Where a control sits (`where`, `rect`) changes with every scroll and reflow. It is not content: a delta
+    // lists what was added, removed or changed in what a control is or says, not where it now is.
+    const serialized = new Map(map.elements.map(entry => [entry.ref, JSON.stringify({ ...entry, where: undefined, rect: undefined })]));
+    if (personalProof && !personalProof()) throw new Error('personal-read-expired');
     const baseline = snapshots.get(sinceLast);
-    snapshots.set(map.id, { scope, semanticOnly, element: map.element, serialized, targets,
-      root: document.documentElement, url: location.href, historyRevision, liveRevision });
-    if (snapshots.size > MAX_SNAPSHOTS) snapshots.delete(snapshots.keys().next().value);
+    const messageFields = new Map(), sendButtons = new Map();
+    if (!semanticOnly && !companion) {
+      for (const [id, item] of targets) {
+        if (item.frames?.length !== 0 || item.node?.nodeType !== Node.ELEMENT_NODE) continue;
+        const node = item.node;
+        if (node.matches('button[type="submit" i],input[type="submit" i],button:not([type])') &&
+            node.form && !node.matches(':disabled') && !pagePrivacy.sensitive(node)) {
+          const field = soleMessageField(node.form);
+          if (field) sendButtons.set(id, { node, form: node.form,
+            submission: JSON.stringify(pagePrivacy.formDetails(node.form, node)), field });
+        }
+        if (node.matches('textarea, input[type="text" i]') && ordinaryMessageField(node)) {
+          messageFields.set(id, { ref: id, node, form: node.form, name: node.name, type: node.type, id: node.id });
+        }
+      }
+    }
+    snapshots.set(map.id, { scope, semanticOnly, personal: Boolean(personalProof), element: map.element, serialized,
+      messageFields, sendButtons, targets, frameRoutes, dialog,
+      root: document.documentElement, url: location.href, historyRevision, liveRevision,
+      localPicture: !semanticOnly && !companion && credentials.localPicture === true });
+    trimReadSnapshots();
     if (baseline?.scope === scope && baseline.element === map.element && baseline.semanticOnly === semanticOnly) {
       const delta = {
         ...map, sinceLast,
@@ -1658,16 +2299,113 @@ const lemmaPageMap = (() => {
   function matchesCredentialSnapshot(snapshot, credentials, historyOnly = false) {
     const previous = snapshots.get(snapshot);
     return previous && previous.root === document.documentElement && previous.url === location.href &&
-      credentials && previous.historyRevision === credentials.historyRevision &&
+      credentials && previous.dialog === credentials.dialog && previous.historyRevision === credentials.historyRevision &&
       (historyOnly || previous.liveRevision === credentials.liveRevision) &&
       document.lemmaInputBoundary?.captures() === true;
   }
 
-  function validateRead(snapshot) {
+  function validateRead(snapshot, local = false) {
     if (!snapshots.has(snapshot)) return null;
-    const credentials = credentialState('map');
+    const credentials = credentialState('drive');
     if (!matchesCredentialSnapshot(snapshot, credentials)) return null;
-    return { snapshot, originVisible: Boolean(pagePrivacy.safeUrl(location.origin, null, credentials.secrets)) };
+    const result = { snapshot, originVisible: Boolean(pagePrivacy.safeUrl(location.origin, null, credentials.secrets)) };
+    // Only the private validation reply reaches the native seat. The published map never carries this evidence.
+    if (local) result.localPicture = snapshots.get(snapshot).pixelProof === true && credentials.localPicture === true;
+    return result;
+  }
+
+  function soleMessageField(form) {
+    const list = pagePrivacy.formProperty(form, 'elements');
+    if (list.length > 128) return null;
+    const fields = [...list].filter(field => field.localName === 'textarea' && field.form === form);
+    return fields.length === 1 ? fields[0] : null;
+  }
+
+  function ordinaryMessageField(node) {
+    return node.ownerDocument === document && node.getRootNode() === document &&
+      node.matches('textarea, input[type="text" i]') && !node.hasAttribute('is') &&
+      !node.matches(':disabled,[readonly],[inert],[aria-disabled="true"],[aria-readonly="true"]') &&
+      !node.closest('[inert],[contenteditable]') && !pagePrivacy.sensitive(node) &&
+      !pagePrivacy.sensitiveMarker(node) && !companionFieldReason(node) && !hiddenAncestry(node);
+  }
+
+  // A native Owner handover can place a cursor only. Never takes a value, clicks, or submits.
+  function focusOwnerMessage(snapshot, ref) {
+    const version = snapshots.get(snapshot);
+    if (!version?.messageFields || window !== window.top || document.visibilityState !== 'visible' ||
+        !validateRead(snapshot)) return false;
+    const target = currentTarget(ref, snapshot);
+    if (!target || target.frames.length !== 0 || target.node.getRootNode() !== document) return false;
+    const anchor = target.node;
+    let source = version.messageFields.get(ref);
+    if (!source) {
+      if (!anchor.matches('button[type="submit" i],input[type="submit" i],button:not([type])') ||
+          !anchor.form || anchor.disabled || pagePrivacy.sensitive(anchor)) return false;
+      const trigger = version.sendButtons.get(ref);
+      if (!trigger || trigger.node !== anchor || trigger.form !== anchor.form ||
+          trigger.submission !== JSON.stringify(pagePrivacy.formDetails(anchor.form, anchor)) ||
+          anchor.matches(':disabled')) return false;
+      const candidates = [...version.messageFields.values()].filter(field =>
+        field.form === anchor.form && field.node.localName === 'textarea');
+      if (candidates.length !== 1 || candidates[0].node !== trigger.field || soleMessageField(anchor.form) !== trigger.field) return false;
+      source = candidates[0];
+    }
+    const field = source.node;
+    if (currentTarget(source.ref, snapshot)?.node !== field || !field.isConnected || field.form !== source.form || field.type !== source.type ||
+        field.name !== source.name || field.id !== source.id || !ordinaryMessageField(field)) return false;
+    field.focus();
+    return document.activeElement === field;
+  }
+
+  // Owner review only. Read visible labelled text on this document without consulting the
+  // payment state, frames, hidden markup, input values or an assistant's map.
+  function ownerOrder() {
+    if (window !== window.top || document.visibilityState !== 'visible' || !document.body) return null;
+    const credentials = credentialState('drive');
+    if (!credentials) return null;
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const labels = /^(order(?: number| no\.?)?|shop|sold by|merchant|from|arrives|arrival|delivery date|estimated delivery)\s*(?:(?:[:#]\s*|\s+)(.+))?$/i;
+    const result = {}, seen = new Set();
+    let pending, count = 0;
+    function safeReceiptText(element) {
+      for (let at = element; at; at = at.parentElement) {
+        if (pagePrivacy.editable(at) || pagePrivacy.sensitive(at) || pagePrivacy.sensitiveMarker(at) ||
+            pagePrivacy.masksText(getComputedStyle(at)) || at.matches('label,output,button,input,select,textarea,[contenteditable]')) return false;
+      }
+      return true;
+    }
+    function add(key, value) {
+      if (seen.has(key)) { delete result[key]; return; }
+      seen.add(key);
+      const safe = pagePrivacy.clean(value, credentials.secrets, 121);
+      if (safe.includes(pagePrivacy.MASK) || !safe || safe.length > 120 ||
+          /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(safe)) return;
+      if (key === 'order' && !/^(?=[A-Za-z0-9._/-]{2,64}$)(?=.*\d)[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(safe)) return;
+      if (key === 'shop' && !/^[\p{L}\p{N}][\p{L}\p{M}\p{N} .,&'’-]{0,99}$/u.test(safe)) return;
+      if (key === 'arrival' && !/^(?:\d{4}-\d\d-\d\d|[\p{L}\p{M}0-9 ,.-]{2,48})$/u.test(safe)) return;
+      result[key] = safe;
+    }
+    while (walker.nextNode()) {
+      if (++count > 4000) return null;
+      const node = walker.currentNode, parent = node.parentElement;
+      if (!parent || !node.data.trim()) continue;
+      if (node.data.length > 180 || parent.closest('input,textarea,select,button,[contenteditable],script,style,noscript,template') ||
+          !safeReceiptText(parent) || hiddenAncestry(parent) || !visiblePageRect(node, [])) { pending = null; continue; }
+      const words = node.data.trim().replace(/\s+/g, ' ');
+      const line = words.match(labels);
+      if (line) {
+        const name = line[1].toLowerCase();
+        const key = name.startsWith('order') ? 'order' : /^(arriv|delivery|estimated)/.test(name) ? 'arrival' : 'shop';
+        pending = null;
+        if (line[2]) add(key, line[2]);
+        else pending = { key, parent };
+      } else if (pending) {
+        const from = pending.parent;
+        if (from === parent || from.nextElementSibling === parent || from.contains(parent)) add(pending.key, words);
+        pending = null;
+      }
+    }
+    return result;
   }
 
   function heldRedactionSecrets(snapshot) {
@@ -1677,16 +2415,50 @@ const lemmaPageMap = (() => {
     return matchesCredentialSnapshot(snapshot, credentials, true) ? credentials.secrets : null;
   }
 
-  function liveNames(secrets) {
+  function liveNames(secrets, keySnapshot) {
+    const dialog = snapshots.get(keySnapshot)?.dialog;
+    if (dialog) return (node, role, sensitive) => dialog.contains(node) && redactionSecrets('map', keySnapshot)
+      ? withDialog(dialog, false, () => renderedNames(secrets)(node, role, sensitive)) : null;
     if (!redactionSecrets('map')) return (_, __, sensitive) => sensitive ? 'Sensitive field' : '';
     return renderedNames(secrets);
   }
 
+  function provedDialogLabel(name) {
+    return Boolean(name) && !name.includes(pagePrivacy.MASK);
+  }
+
   function renderedNames(secrets) {
     glyphInk.clear();
-    const { nodes, limited } = scan(document.documentElement, []);
+    const dialog = dialogScope?.dialog;
+    const { nodes, limited } = scan(dialog ?? document.documentElement, [], MAX_INSPECTED, false, Boolean(dialog));
     const runs = renderedRuns(nodes, secrets, false, limited);
-    return (node, role, sensitive) => nameOf(node, role, sensitive, secrets, runs);
+    const label = (node, role, sensitive) => nameOf(node, role, sensitive, secrets, runs);
+    // Fail closed at preparation and every recheck, even if the focused
+    // button is still named and the unproved label belongs to a sibling.
+    const isControl = dialog && namedControls(label);
+    if (dialog && (limited || nodes.some(item => {
+      const role = entryRole(item, isControl);
+      return dialogReviewRoles.has(role) && !provedDialogLabel(label(item.node, role, item.sensitive));
+    }))) return () => null;
+    return label;
+  }
+
+  // A native focus ring can extend over the edge of the adjacent label.
+  // Only a private release comparison on this exact editor can look behind
+  // its own automatic ring. Keep every other cover and re-read the label.
+  function confirmedEditorName(node, role, secrets) {
+    const doc = pagePrivacy.ownerDocument(node);
+    const style = doc.defaultView.getComputedStyle(node);
+    if (node.getRootNode().activeElement !== node || style.outlineStyle !== 'auto' ||
+        style.outlineOffset !== '0px' || !(parseFloat(style.outlineWidth) <= 2) ||
+        !redactionSecrets('map')) return null;
+    const layers = backdropBoxes(doc);
+    if (!layers) return null;
+    const previous = backdropProbes;
+    const withoutRing = layers.filter(layer => layer.node !== node || !layer.outline);
+    backdropProbes = new WeakMap([[doc, groupPaintLayers(withoutRing)]]);
+    try { return renderedNames(secrets)(node, role, false); }
+    finally { backdropProbes = previous; }
   }
 
   function confirmedChoiceName(node, role, sensitive, secrets) {
@@ -1698,9 +2470,90 @@ const lemmaPageMap = (() => {
     // the content script, and public reads must never reuse this backdrop inventory.
     const doc = pagePrivacy.ownerDocument(picker);
     const previous = backdropProbes;
-    backdropProbes = new WeakMap([[doc, backdropBoxes(doc, picker)]]);
+    backdropProbes = new WeakMap([[doc, groupPaintLayers(backdropBoxes(doc, picker))]]);
     try { return renderedNames(secrets)(node, role, sensitive); }
     finally { backdropProbes = previous; }
+  }
+
+  /**
+   * What the page calls a control beside [name], its proved name: labels, a caption that paint does not prove, the names
+   * of images inside. Only the checks of a step read these. Null stands for words that repeat a secret.
+   */
+  function unprovedNames(node, role, name, secrets) {
+    if (!captionRoles.has(role) && !pagePrivacy.editable(node)) return [];
+    // A value can be spread over neighbours of the control, so then every painted text of the page counts.
+    const painted = root => {
+      const { nodes, limited } = scan(root, embeddingFrames(root) ?? [], MAX_INSPECTED, true);
+      return renderedRuns(nodes, secrets, true, limited);
+    };
+    const page = secrets.length ? painted(document.documentElement) : null;
+    const worded = text => text === pagePrivacy.MASK || /[\p{L}\p{N}]/u.test(text);
+    const words = element => {
+      const runs = page ?? painted(element);
+      const shown = [visibleLabel(element, runs, true), spelledLabel(element, runs, secrets)];
+      if (shown.some(worded)) return shown;
+      const written = spelledLabel(element, runs, secrets, true);
+      return [partOfSecret(written, secrets) ? pagePrivacy.MASK : written];
+    };
+    const texts = [
+      ...['aria-label', 'alt', 'placeholder', 'title'].map(key => node.getAttribute(key)), inputButtonLabel(node, true),
+      ...[...pagePrivacy.referencedLabels(node), ...node.labels ?? []].flatMap(words),
+      ...captionRoles.has(role) && !pagePrivacy.editable(node) ? words(node) : [],
+    ];
+    const names = new Set();
+    for (const text of texts) {
+      const cleared = pagePrivacy.clean(text, secrets);
+      if (cleared === name || !cleared) continue;
+      if (text === pagePrivacy.MASK || redacts(text, secrets)) {
+        // The proved name is masked already, and the step is judged by that.
+        if (!name.includes(pagePrivacy.MASK)) names.add(null);
+      } else if (worded(cleared)) names.add(cleared);
+    }
+    return [...names];
+  }
+
+  function partOfSecret(text, secrets) {
+    const tight = text.replace(/\s/gu, '');
+    return Boolean(tight) && secrets.some(secret => secret.replace(/\s/gu, '').includes(tight));
+  }
+
+  // The words of an element in the order of the page, with the names of its images and icons and the text that CSS adds. A
+  // control inside answers for itself. [all] keeps the text that is not shown, as on a button whose caption waits for a
+  // wider screen. Words that repeat a secret, or a part of one that paint does not screen, hide the whole label.
+  function spelledLabel(element, runs, secrets, all = false) {
+    const win = pagePrivacy.ownerDocument(element).defaultView;
+    const added = (node, kind) => {
+      const content = win.getComputedStyle(node, kind).content;
+      return content?.startsWith('"') ? content.replace(/"/g, '') : '';
+    };
+    const parts = [];
+    let inspected = 0, kept = false;
+    const spell = parent => {
+      parts.push(added(parent, '::before'));
+      for (const node of children(parent, true)) {
+        if (++inspected > 128) return;
+        if (node.nodeType === Node.TEXT_NODE) {
+          kept ||= runs.byNode.get(node)?.masked ?? partOfSecret(node.data, secrets);
+          parts.push(node.data);
+          continue;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE || node.matches('script,style,template,noscript,iframe,frame') ||
+            pagePrivacy.editable(node) || !all && node.matches(NESTED_CONTROL)) continue;
+        // The title of an icon is a name, and no engine paints it.
+        const icon = node.localName === 'title';
+        if (!all && !icon && isHidden(node, true)) continue;
+        const name = node.getAttribute('aria-label') || node.getAttribute('alt') ||
+          (icon ? node.textContent : !node.firstChild && node.getAttribute('title'));
+        const apart = name || !win.getComputedStyle(node).display.startsWith('inline');
+        if (apart) parts.push(' ');
+        if (name) parts.push(name);
+        else spell(node);
+        if (apart) parts.push(' ');
+      }
+      parts.push(added(parent, '::after'));
+    };
+    spell(element);
+    return kept ? pagePrivacy.MASK : parts.join('');
   }
 
   function labelRedacts(node, role, secrets, runs) {
@@ -1725,6 +2578,60 @@ const lemmaPageMap = (() => {
     // A decimal marker uses a page-controlled counter value. Only the
     // predefined symbolic glyphs have a fixed appearance independent of it.
     return !fixedListMarkers.has(box.listStyleType) && (pixels || box.listStyleType !== 'decimal');
+  }
+
+  // Gecko paints an image that did not arrive as its alternative text. Return
+  // the image's own boxes when nothing restyles that text and it stays inside
+  // them. Otherwise return null, because the paint is then unproved.
+  function altTextBoxes(node, box, kind, alt) {
+    if (kind !== '::before' || alt.content !== '-moz-alt-content' || node.namespaceURI !== HTML_NAMESPACE ||
+        node.localName !== 'img' || !node.complete) return null;
+    const doc = pagePrivacy.ownerDocument(node);
+    const win = doc.defaultView;
+    const plainDecoration = style => plainLineDecoration(style, alt, doc);
+    if (alt.display !== 'inline' || alt.position !== 'static' || !plainLineStyle(alt, box) || !plainDecoration(alt) ||
+        alt.textIndent !== '0px' || alt.textEmphasisStyle !== 'none' ||
+        hasBackgroundImage(alt) || paintColor(alt.backgroundColor)?.alpha !== 0 ||
+        hasBorderImage(alt) || alt.borderWidth !== '0px' || alt.outlineStyle !== 'none' ||
+        alt.lineHeight !== 'normal' && !(parseFloat(alt.lineHeight) >= parseFloat(alt.fontSize))) return null;
+    // Text can leave a box with a size of its own.
+    if (box.display !== 'inline' && !(['block', 'inline-block'].includes(box.display) && box.alignContent === 'normal' &&
+        node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)) return null;
+    // Stacked marks can leave the line even when each one stays inside it.
+    if (/\p{M}{3}/u.test(node.alt) || inkHidden(doc, alt, node.alt)) return null;
+    for (let element = node; element; element = parentOf(element)) {
+      const style = win.getComputedStyle(element);
+      const lines = formattingPseudos.map(line => win.getComputedStyle(element, line));
+      if (![style, ...lines].every(plainDecoration) || !lines.every(line => plainLineStyle(line, style))) return null;
+    }
+    return [...node.getClientRects()].map(({ left, top, right, bottom }) => [left, top, right, bottom]);
+  }
+
+  // Whether a pseudo leaves its text where the surrounding style puts it.
+  function plainLineStyle(style, parent) {
+    return style.cssFloat === 'none' && style.verticalAlign === 'baseline' && !uncertainPaint(style, false) &&
+      ['fontFamily', 'fontSize', 'lineHeight'].every(key => style[key] === parent[key]) &&
+      [style.letterSpacing, style.wordSpacing].every(value => ['normal', '0px'].includes(value)) &&
+      [style.marginLeft, style.marginTop, style.marginRight, style.marginBottom].every(value => value === '0px');
+  }
+
+  // A line decoration also runs along the text of descendants. The font and
+  // the size of its own element give its position and thickness.
+  function plainLineDecoration(style, alt, doc) {
+    return style.textDecorationLine === 'none' || style.fontSize === alt.fontSize && style.textDecorationStyle !== 'wavy' &&
+      [style.textDecorationThickness, style.textUnderlineOffset, style.textUnderlinePosition]
+        .every(value => ['auto', 'from-font'].includes(value)) &&
+      ![style, alt].some(({ fontFamily }) => namesPageFont(doc, fontFamily));
+  }
+
+  // A font that the page brings chooses its own line metrics, and no API
+  // reports them. A name that needs quotes or escapes counts as a match.
+  function namesPageFont(doc, fontFamily) {
+    const used = fontFamily.toLowerCase();
+    return [...doc.fonts].some(({ family }) => {
+      const name = family.replace(/^(["'])(.*)\1$/u, '$2').toLowerCase();
+      return !/^[\w -]+$/.test(name) || used.includes(name);
+    });
   }
 
   function* generatedInkStyles(node, box, includingEmptyBoxes = false) {
@@ -1782,13 +2689,77 @@ const lemmaPageMap = (() => {
       /^(?:(?:content|padding|border)-box(?: 0px)?|0px)$/.test(style.overflowClipMargin || '0px');
   }
 
+  // Owner's picture only. Keep strings inside the isolated page map. Match across inline
+  // fragments, including a number split between links, without exporting their text or IDs.
+  function pictureRuns(nodes, runs, view) {
+    const fragments = new Map();
+    const masks = new WeakMap();
+    const places = [];
+    for (const { node, frames } of nodes) {
+      if (node.nodeType !== Node.TEXT_NODE || frames.length) continue;
+      const run = runs.byNode.get(node);
+      if (!run) continue;
+      let flow = fragments.get(run);
+      if (!flow) fragments.set(run, flow = { text: '', parts: [] });
+      if (flow.text.length + node.data.length > 65536) return null;
+      flow.parts.push({ node, start: flow.text.length });
+      flow.text += node.data;
+    }
+    for (const { text, parts } of fragments.values()) {
+      let from = 0;
+      for (const token of text.matchAll(/[^\s,;<>]+/gu)) {
+        const email = token[0].includes('@');
+        const values = email ? [token] : token[0].matchAll(/\p{Nd}{4,}/gu);
+        for (const value of values) {
+          const start = email ? token.index : token.index + value.index;
+          const end = start + value[0].length;
+          while (from < parts.length && parts[from].start + parts[from].node.length <= start) from++;
+          let top = Infinity;
+          for (let i = from; i < parts.length && parts[i].start < end; i++) {
+            const { node, start: offset } = parts[i];
+            // The surrounding credential scan still owns proof for editors, frames, masks
+            // and non-local paint effects. A CSS transform cannot move this ink unnoticed.
+            const range = node.ownerDocument.createRange();
+            range.setStart(node, Math.max(0, start - offset));
+            range.setEnd(node, Math.min(node.length, end - offset));
+            const bounds = viewportRect(node, [], view, true);
+            if (!bounds) continue;
+            for (const box of range.getClientRects()) {
+              const visible = intersect(bounds, [box.left - view.left, box.top - view.top,
+                box.right - view.left, box.bottom - view.top]);
+              if (!visible) continue;
+              let list = masks.get(node);
+              if (!list) masks.set(node, list = []);
+              if (list.length >= 1024) return null;
+              list.push(visible);
+              top = Math.min(top, visible[1]);
+            }
+          }
+          if (Number.isFinite(top)) places.push(top);
+        }
+      }
+    }
+    return { masks, places };
+  }
+
   function screenshotMask(crop, readSnapshot, companion) {
+    // Constant diagnostic categories never include page text, values, origins or geometry.
+    screenshotFailure = 'credentials';
     const credentials = credentialState('pixels');
-    if (!credentials || readSnapshot !== undefined && !matchesCredentialSnapshot(readSnapshot, credentials)) return null;
+    if (!credentials) return null;
+    screenshotFailure = 'snapshot';
+    if (readSnapshot !== undefined && !matchesCredentialSnapshot(readSnapshot, credentials)) return null;
+    if (readSnapshot !== undefined && !crop && !companion) {
+      const version = snapshots.get(readSnapshot);
+      version.pixelProof = version.pixelProof !== false && version.localPicture === true && credentials.localPicture === true;
+    }
+    screenshotFailure = 'secrets';
     const secrets = companion ? companionSecrets(undefined, credentials.secrets) : credentials.secrets;
     if (!secrets) return null;
+    screenshotFailure = 'scan-limit';
     const { nodes, limited } = scan(document.documentElement, [], MAX_INSPECTED, true);
     if (limited) return null;
+    screenshotFailure = 'paint';
     const view = viewport();
     let clip;
     if (companion) {
@@ -1802,6 +2773,8 @@ const lemmaPageMap = (() => {
     const rectangles = [];
     const reasons = [];
     const runs = renderedRuns(nodes, secrets, true);
+    const picture = companion?.coverNumbers === true ? pictureRuns(nodes, runs, view) : undefined;
+    if (picture === null) return null;
     const inkEffects = new WeakMap();
     const transformsText = new WeakMap();
     const scrollFrames = new WeakMap();
@@ -1887,8 +2860,11 @@ const lemmaPageMap = (() => {
       if (paint && usesSeparatePaintSource(paint)) return null;
       // The outer SVG client rectangle is its viewport, even when descendants escape it.
       if (paint && isSvgViewport(node) && !node.ownerSVGElement && !clipsSvgViewport(paint)) return null;
+      const disclosedMedia = companion?.media === node;
       if (paint && paint.contentVisibility !== 'hidden') {
-        const generated = [...generatedInkStyles(node, paint)];
+        // The mask over an undisclosed image covers its contained alternative text.
+        const generated = [...generatedInkStyles(node, paint)]
+          .filter(({ kind, style }) => disclosedMedia || !altTextBoxes(node, paint, kind, style));
         if (generated.some(({ style }) => usesSeparatePaintSource(style)) || generated.length &&
             (unboundedInk(node) || !paintContainedOutsideCrop(node, frames, clip, view))) return null;
       }
@@ -1898,7 +2874,6 @@ const lemmaPageMap = (() => {
         isNativeButtonInput(node) && textCanDifferFromDom(node);
       if (unprovedText) return null;
       const reason = companion && !text ? companionFieldReason(node) : null;
-      const disclosedMedia = companion?.media === node;
       const needsMask = privateInk || reason || (text
         ? runs.byNode.get(node)?.masked
         : sensitive || pagePrivacy.editable(node) ||
@@ -1912,17 +2887,27 @@ const lemmaPageMap = (() => {
       if (companion && (needsMask || text && pagePrivacy.plain(node.data)) &&
           (canScrollIndependently(parentOf(node)) ||
           frames.some(frame => canScrollIndependently(parentOf(frame))))) return null;
-      if (!needsMask) continue;
+      const extra = picture?.masks.get(node);
+      if (!needsMask && !extra) continue;
       // Layout bounds cannot prove coverage of CSS ink extending beyond the box.
       if (unboundedInk(text ? parentOf(node) : node) || frames.some(unboundedInk)) return null;
       const rect = viewportRect(node, frames, view, true);
+      if (extra && !needsMask) {
+        for (const area of extra) {
+          rectangles.push(area);
+          reasons.push(null);
+        }
+        continue;
+      }
       const visible = rect && (clip ? intersect(rect, clip) : rect);
       if (visible) {
         rectangles.push(visible);
         if (companion) reasons.push(reason || null);
       }
     }
-    return { view, rectangles, ...(companion && { reasons }), ...(clip && { clip }) };
+    screenshotFailure = 'proved';
+    return { view, rectangles, ...(companion && { reasons }), ...(clip && { clip }),
+      ...(picture && { places: picture.places }) };
   }
 
   function companionFieldReason(node) {
@@ -2161,11 +3146,14 @@ const lemmaPageMap = (() => {
     for (let depth = 0; focus && depth < 24; depth++) {
       if (pagePrivacy.editable(focus) || companionFieldReason(focus)) {
         return { view, rectangles: [[0, 0, view.width, view.height]], reasons: [companionFieldReason(focus)],
-          ...(rect && { clip: rect }) };
+          ...(options.coverNumbers === true && { places: [] }), ...(rect && { clip: rect }) };
       }
       focus = pagePrivacy.shadowTree(focus)?.activeElement ?? focus.contentDocument?.activeElement;
     }
-    const plan = screenshotMask(null, undefined, { rect, media });
+    // Drawing placement uses the shared capture call. Only an owner picture asks for extra covers.
+    const plan = options.coverNumbers === true
+      ? screenshotMask(null, undefined, { rect, media, coverNumbers: true })
+      : screenshotMask(null, undefined, { rect, media });
     return plan && plan.rectangles.length <= 1024 ? plan : null;
   }
 
@@ -2182,6 +3170,7 @@ const lemmaPageMap = (() => {
   }
 
   function retire() {
+    publishedSnapshot = null;
     snapshots.clear();
     companionRefs.clear();
     recentCompanionSelection = null;
@@ -2337,7 +3326,7 @@ const lemmaPageMap = (() => {
     }
     const id = documentId + ':' + (++sequence);
     snapshots.set(id, { root, url: address, historyRevision, liveRevision, targets: new Map() });
-    if (snapshots.size > MAX_SNAPSHOTS) snapshots.delete(snapshots.keys().next().value);
+    trimReadSnapshots();
     return { id, originVisible: Boolean(pagePrivacy.safeUrl(location.origin, null, secrets)), media };
   }
 
@@ -2359,8 +3348,249 @@ const lemmaPageMap = (() => {
   }
 
   const review = () => read({ scope: 'page', semanticOnly: true });
-  return { mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, currentTarget,
-    viewport, viewportRect, hiddenAncestry, roleOf, liveNames,
+
+  // B48 Part A · every iframe in view and the origin the browser holds for it (null when it holds none). Screenshots
+  // fill a frame black when its origin is null or a payment, sign-in or human-check provider.
+  function frameBoxes(frameReports = []) {
+    const view = viewport();
+    const byNode = new Map(frameReports.map(report => [report.node, report]));
+    const found = [];
+    const roots = [document];
+    let visited = 0;
+    for (const root of roots) {
+      for (const node of root.querySelectorAll('*')) {
+        if (++visited > MAX_INSPECTED) return found;
+        const shadow = pagePrivacy.shadowTree(node);
+        if (shadow) roots.push(shadow);
+        if (!node.matches('iframe,frame')) continue;
+        const rect = viewportRect(node, embeddingFrames(node) ?? [], view);
+        if (!rect) continue;
+        let sameOrigin = null;
+        try {
+          sameOrigin = node.contentDocument?.location.origin ?? null;
+          // A readable frame can hold a provider's frame, which has its own box and its own origin.
+          if (node.contentDocument) roots.push(node.contentDocument);
+        } catch { sameOrigin = null; }
+        const report = byNode.get(node);
+        // A cross-origin ancestor may contain a provider the top DOM cannot inspect.
+        const nested = Array.isArray(report?.reply?.embeddings) && report.reply.elements?.some(entry => entry.role === 'frame');
+        const origin = nested ? null : report?.origin ?? (/^https?:/.test(sameOrigin ?? '') ? sameOrigin : null);
+        found.push({ rect, origin });
+      }
+    }
+    return found;
+  }
+
+  // One delivered Drive map and one private point target sit beside the ordinary read history.
+  function trimReadSnapshots() {
+    const reads = [...snapshots.entries()].filter(([id, version]) => !version.point && id !== publishedSnapshot);
+    if (reads.length > MAX_SNAPSHOTS) snapshots.delete(reads[0][0]);
+  }
+
+  // Retention grants no input authority. The live node and all normal input proofs still apply.
+  // A delayed frame release must not clear a subsequent publication in that frame.
+  function publishSnapshot(id, expected = publishedSnapshot) {
+    if (id === null) {
+      if (expected !== publishedSnapshot) return null;
+      snapshots.delete(publishedSnapshot);
+      publishedSnapshot = null;
+      return [];
+    }
+    const routes = publicationRoutes(id);
+    if (!routes) return null;
+    publishedSnapshot = id;
+    trimReadSnapshots();
+    return routes;
+  }
+
+  function retirePersonalReads() {
+    for (const [id, version] of snapshots) if (version.personal) snapshots.delete(id);
+  }
+
+  function publicationRoutes(id) {
+    const version = snapshots.get(id);
+    if (!version?.frameRoutes || version.semanticOnly ||
+        version.root !== document.documentElement || version.url !== location.href) return null;
+    const frames = new Map();
+    for (const { frameId, origin, documentId, snapshot } of version.frameRoutes.values()) {
+      frames.set(frameId, { frameId, origin, documentId, snapshot });
+    }
+    return [...frames.values()];
+  }
+
+  function hasSnapshot(id) {
+    const version = snapshots.get(id);
+    return version?.root === document.documentElement && version.url === location.href;
+  }
+
+  function frameRoute(ref, id) { return snapshots.get(id)?.frameRoutes?.get(ref) ?? null; }
+
+  // Native-only. A fresh guarded read must still contain the same file control. No file details
+  // or private tickets are added to the public page map.
+  function fileTargets(id) {
+    const version = snapshots.get(id);
+    if (!version || version.semanticOnly || version.point || !validateRead(id)?.originVisible) return null;
+    const local = [];
+    for (const [ref, entry] of version.targets) {
+      if (entry.node.matches?.('input[type="file" i]')) {
+        // A detached document can still own a connected node, without a viewport.
+        if (!pagePrivacy.ownerDocument(entry.node).defaultView) continue;
+        const item = currentTarget(ref, id);
+        if (item) local.push({ ref, item });
+      }
+    }
+    return { local, routes: version.frameRoutes };
+  }
+
+  // B48 Part B · a point step resolves to the element under the point. That element joins a private, one-target
+  // snapshot of this document so the ordinary prepare, fence and release proofs apply to it unchanged.
+  function registerPointTarget(node, frames, key = false) {
+    const credentials = credentialState(key ? 'drive' : 'map');
+    if (!credentials || credentials.dialog && (node !== document.activeElement || !credentials.dialog.contains(node))) return null;
+    const id = documentId + ':' + (++sequence);
+    // The node's own name in this document, the same in every snapshot.
+    const ref = refFor(node);
+    const role = roleOf(node) ?? 'region';
+    const targets = new Map([[ref, { node, frames, role, own: true }]]);
+    for (const [prior, version] of snapshots) if (version.point) snapshots.delete(prior);
+    snapshots.set(id, { root: document.documentElement, url: location.href, historyRevision: credentials.historyRevision,
+      liveRevision: credentials.liveRevision, targets, point: true, dialog: credentials.dialog });
+    return { snapshot: id, ref };
+  }
+  // Private to the packaged, top-level content script. No window/message or page event can mint a ticket.
+  let pen = null;
+
+  function guideDate(value, label, today = new Date()) {
+    const dayFirst = /\b(?:day\s*\/\s*month|dd\s*\/\s*mm)\b/i.test(label);
+    const monthFirst = /\b(?:month\s*\/\s*day|mm\s*\/\s*dd)\b/i.test(label);
+    if (dayFirst === monthFirst) return null;
+    const match = /^(\d{1,2})(\s*\/\s*)(\d{1,2})(\s*\/\s*)(\d{4})$/.exec(value);
+    if (!match) return null;
+    const year = +match[5], a = +match[1], b = +match[3];
+    function date(day, month) {
+      const result = new Date(year, month - 1, day);
+      return result.getFullYear() === year && result.getMonth() === month - 1 && result.getDate() === day ? result : null;
+    }
+    const normal = dayFirst ? date(a, b) : date(b, a);
+    const other = dayFirst ? date(b, a) : date(a, b);
+    if (!normal && !other) return null;
+    return { reversed: !normal, future: (normal || other) > today,
+      replacement: !normal ? match[3] + match[2] + match[1] + match[4] + match[5] : null };
+  }
+
+  function guideScan() {
+    if (window !== window.top || document.visibilityState !== 'visible' || !document.documentElement) return null;
+    const secrets = companionSecrets('map');
+    if (!secrets) return null;
+    const root = document.documentElement;
+    const { nodes, limited } = scan(root, []);
+    if (limited) return null;
+    const runs = renderedRuns(nodes, secrets, false, limited);
+    const boxes = [], choices = new Map();
+    const ownerLabel = /\b(?:password|passcode|pin|otp|code|card|cvv|cvc|ccv|token|payment|account number|iban|upi|secret)\b/i;
+    for (const { node, role, frames } of nodes) {
+      if (node.nodeType !== Node.ELEMENT_NODE || !node.matches('input,textarea,select') ||
+          node.matches(':disabled,[readonly],[inert],[aria-disabled="true"],[aria-readonly="true"]') ||
+          ['submit', 'button', 'image', 'reset', 'hidden'].includes(node.type) ||
+          node.getRootNode() !== node.ownerDocument || !visiblePageRect(node, frames)) continue;
+      const reason = companionFieldReason(node);
+      const kind = reason || (node.localName === 'select' ? 'select' : node.type);
+      const framed = frames.length > 0;
+      const label = nameOf(node, role, false, secrets, runs).slice(0, 160);
+      const hints = [node.name, node.id, node.autocomplete, label].join(' ').normalize('NFKC')
+        .replace(/[\p{Cf}\p{Mn}]/gu, '').replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ');
+      const secure = framed || Boolean(reason) || pagePrivacy.sensitive(node) || pagePrivacy.sensitiveMarker(node) ||
+        pagePrivacy.credentialLabel(hints) || ownerLabel.test(hints) || !label || label.includes(pagePrivacy.MASK);
+      const editable = !secure && ['text', 'search', 'textarea'].includes(kind) &&
+        !node.hasAttribute('is') && !node.isContentEditable && !node.closest('[contenteditable]');
+      const filled = kind === 'checkbox' || kind === 'radio' ? node.checked :
+        kind === 'file' ? node.files.length > 0 : node.value !== '';
+      const date = editable && filled ? guideDate(node.value, label) : null;
+      const field = { id: mediaElementId(node), kind, label: secure ? '' : label,
+        secure, framed, editable, filled, required: node.required || node.getAttribute('aria-required') === 'true',
+        checkedBefore: !secure && kind === 'checkbox' && node.defaultChecked && node.checked,
+        reversed: date?.reversed === true, future: date?.future === true };
+      const group = kind === 'password' ? 'password' : kind === 'radio' && node.name ? 'radio:' + node.name : null;
+      const key = group && mediaElementId(node.form || node.ownerDocument) + ':' + group;
+      if (key && choices.has(key)) {
+        const first = choices.get(key);
+        first.filled = kind === 'password' ? first.filled && filled : first.filled || filled;
+        first.required ||= field.required;
+        continue;
+      }
+      if (key) choices.set(key, field);
+      // Borrow a single file identity for the lifetime of this owner scan. Never project a name or file contents.
+      const file = kind === 'file' && !node.multiple && node.files.length === 1 ? node.files[0] : null;
+      boxes.push({ field, node, form: node.form, date, file });
+      if (boxes.length > 40) return null;
+    }
+    return boxes;
+  }
+
+  function guideMap() {
+    pen = null;
+    const boxes = guideScan();
+    if (!boxes?.length) return null;
+    const ticket = documentId + ':' + (++sequence);
+    pen = { ticket, root: document.documentElement, address: location.href, boxes };
+    return { ticket, boxes: boxes.map(item => item.field) };
+  }
+
+  function guideStep(operation, options) {
+    const offer = pen;
+    if (!offer || options.ticket !== offer.ticket) return null;
+    pen = null; // Consume even a refusal. A caller cannot replay a Put against a replacement box.
+    if (operation === 'guide-stop') return { stopped: true };
+    if (offer.address !== location.href || offer.root !== document.documentElement) return null;
+    const boxes = guideScan();
+    if (!boxes || boxes.length !== offer.boxes.length || boxes.some((item, i) => item.node !== offer.boxes[i].node ||
+        item.form !== offer.boxes[i].form || item.field.id !== offer.boxes[i].field.id)) return null;
+    const index = boxes.findIndex(item => item.field.id === options.id);
+    if (index < 0) return null;
+    const before = offer.boxes[index], { field, node, date } = boxes[index];
+    if (JSON.stringify(field) !== JSON.stringify(before.field) || field.framed) return null;
+    if (operation === 'guide-proof') {
+      const file = before.file;
+      if (!file || file !== boxes[index].file || field.kind !== 'file' || !field.filled ||
+          boxes.filter(item => item.field.kind === 'file' && item.field.filled).length !== 1 ||
+          file.size !== options.size || file.lastModified !== options.modified || file.name !== options.name) return null;
+      pen = offer;
+      return { same: true };
+    }
+    if (operation === 'guide-locate') {
+      node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      const view = viewport();
+      const rect = field.secure ? null : viewportRect(node, [], view);
+      pen = offer;
+      return { width: view.width, height: view.height, ...(rect && { rect }) };
+    }
+    if (operation !== 'guide-edit' || field.secure || !node.isConnected || node.ownerDocument !== document ||
+        !document.hasFocus() || document.visibilityState !== 'visible' || hiddenAncestry(node)) return null;
+    const rect = node.getBoundingClientRect();
+    if (document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) !== node) return null;
+    const edit = options.edit;
+    if (edit === 'untick' && field.checkedBefore && field.kind === 'checkbox') {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked').set.call(node, false);
+      return { applied: !node.checked };
+    }
+    if (!field.editable) return null;
+    const words = options.words;
+    let replacement;
+    if (edit === 'put' && !field.filled && typeof words === 'string' && words.trim() && Array.from(words).length <= 2000 &&
+        !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u{e0000}-\u{e0fff}]/u.test(words) &&
+        !/[^\S ]/u.test(words) && (node.maxLength < 0 || words.length <= node.maxLength)) replacement = words;
+    if (edit === 'turn' && date?.reversed && date.replacement === before.date?.replacement) replacement = date.replacement;
+    if (edit === 'remove' && typeof words === 'string' && words === node.value && field.filled) replacement = '';
+    if (replacement === undefined) return null;
+    // Only the native value property of this exact ordinary input. Never dispatch, click, synthesize a key, or submit.
+    const prototype = node.localName === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, 'value').set.call(node, replacement);
+    return { applied: node.value === replacement };
+  }
+
+  return { mediaInfo, mediaDownloadProof, guideMap, guideStep, guideDate, read, review, validateRead, focusOwnerMessage, ownerOrder, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
+    frameRoute, frameBoxes, frameContentBox, frameClip, embeddingFrames, routedFrame, registerPointTarget, publicationRoutes, publishSnapshot, retirePersonalReads, hasSnapshot, fileTargets, nestedRepeats,
+    viewport, viewportRect, hiddenAncestry, roleOf, clickableRole, liveNames, unprovedNames, confirmedEditorName,
     companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
     confirmedChoiceName, redactionSecrets, parentOf, retire };
 })();

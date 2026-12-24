@@ -299,6 +299,29 @@ class ViewStepExecutorTest {
         assertEquals(null, executor.presentation().outline)
     }
 
+    @Test fun visibilityProbesBeforeTheFirstScrollFrameDoNotSpendItsDisplayTime() {
+        assertEquals(null, apply(ViewStep.ScrollTo("pm:answer")))
+        assertEquals(target, executor.presentation(drawing = false).outline?.bounds)
+        state = state.copy(page = null)
+        time = 900L
+        assertEquals(null, executor.presentation().outline)
+        state = state.copy(page = page.copy(viewport = PageBox(0.0, 100.0, 400.0, 550.0)))
+        time = 1_250L
+        assertEquals(target, executor.presentation(drawing = true).outline?.bounds)
+        time = 2_249L
+        assertEquals(target, executor.presentation(drawing = false).outline?.bounds)
+        time = 2_250L
+        assertEquals(null, executor.presentation().outline)
+    }
+
+    @Test fun aScrollNeverPaintedWithinThreeSecondsStillExpires() {
+        assertEquals(null, apply(ViewStep.ScrollTo("pm:answer")))
+        time = 2_999L
+        assertEquals(target, executor.presentation(drawing = false).outline?.bounds)
+        time = 3_000L
+        assertEquals(null, executor.presentation().outline)
+    }
+
     @Test fun delayedLiveDispatchRechecksTheApprovalAndLayout() {
         state = state.copy(mode = ViewSessionMode.LIVE)
         val pending = CompletableFuture<Boolean>()

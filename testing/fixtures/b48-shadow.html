@@ -1,0 +1,19 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B48 closed shadow widget</title>
+<style>body { margin: 12px; font: 18px system-ui; } p { margin: 8px 0; }</style>
+<fancy-widget id="widget"></fancy-widget>
+<p id="out">Shadow idle</p>
+<script>
+  // A closed shadow root: only the page's own script (and the browser's privileged view) can reach inside it.
+  customElements.define('fancy-widget', class extends HTMLElement {
+    connectedCallback() {
+      const root = this.attachShadow({ mode: 'closed' });
+      root.innerHTML = '<style>button{font:18px system-ui;padding:20px;width:100%}</style>' +
+        '<button id="go">Shadow action</button><p id="inner">Inside the widget</p>';
+      root.getElementById('go').addEventListener('click', () => {
+        document.getElementById('out').textContent = 'Shadow clicked';
+      });
+    }
+  });
+</script>

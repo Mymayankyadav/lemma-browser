@@ -2,6 +2,8 @@
 package org.lemma.browser.shell.pagetools
 
 import org.lemma.browser.shell.chrome.V12AlertBuilder
+import org.lemma.browser.approvals.look.lineHost
+import org.lemma.browser.shell.history.HistoryStore
 import android.app.Activity
 import android.app.Dialog
 import android.content.SharedPreferences
@@ -22,6 +24,7 @@ import mozilla.components.concept.engine.manifest.WebAppManifest
 import org.json.JSONObject
 import org.lemma.browser.shell.PortDrain
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.V12Tokens
@@ -36,6 +39,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.TranslationsController.RuntimeTranslation
+import java.io.InputStream
 import java.util.Locale
 
 /** Coordinates tools for the selected foreground document. Browser and lookup core expose no entry point. */
@@ -49,6 +53,11 @@ internal class PageTools(
     private val notice: (Int) -> Unit,
     private val sendToReader: () -> SendToReader?,
 ) : AutoCloseable {
+    private val line get() = BrowserChromePreferences(activity).lineLook
+    var readerChrome: (() -> ReaderChrome?)? = null
+    var savePrintedPdf: ((GeckoSession, String, InputStream) -> Unit)? = null
+    private var printWindow: PrintWindow? = null
+    var desktop: (() -> Pair<Boolean, () -> Unit>?)? = null
     private val settings = PageToolSettings(activity, privateMode)
     private val main = Handler(Looper.getMainLooper())
     private val preferenceRefresh = Runnable { if (!closed) refresh() }
@@ -59,6 +68,25 @@ internal class PageTools(
     private val style = ReaderStyle()
     private val shortcuts = PageShortcuts(activity)
     private var selected: Document? = null
+    private var reading: ReadingProgress? = null
+
+    fun loadedMentions(tabId: String, prefix: String): Int =
+        if (closed || privateMode || !line) 0 else reading?.mentions(tabId, prefix) ?: 0
+
+    private val refreshReading = Runnable {
+        if (closed || privateMode || !line) {
+            reading?.close()
+            reading = null
+            return@Runnable
+        }
+        val document = selected
+        if (reading == null && document != null && !document.session.settings.usePrivateMode) {
+            document.view.lineHost()?.let { host ->
+                reading = ReadingProgress(host, HistoryStore.personal(activity), selected = { selected })
+            }
+        }
+        reading?.refresh()
+    }
     private var explicitOffer: Document? = null
     private var supported: Boolean? = null
     private var chromeVisible = true
@@ -122,6 +150,15 @@ internal class PageTools(
         register("page.listen", { available()?.source?.available == true }) {
             available()?.let { openReader(it, listen = true) }
         }
+        register("line.picture", { line && !privateMode && available()?.pictureAccess() != null }) {
+            val page = available()
+            if (page != null && line && !privateMode) page.pictureAccess()?.let { access ->
+                show(PageShot(activity, page, access) { line && available() === page })
+            }
+        }
+        register("line.hidepart", { line && available()?.hiding?.ready == true }) {
+            available()?.hiding?.choose()
+        }
         register("page.zoom", { available() != null }) { available()?.let(::showZoom) }
         register("page.print", { available()?.loaded == true }) { available()?.let(::showPrint) }
         register("page.add-to-home-screen", { available()?.let { !privateMode && shortcuts.supported } == true }) {
@@ -159,12 +196,17 @@ internal class PageTools(
     fun select(document: Document?) {
         if (selected === document) return
         dismissDocumentTools()
+        selected?.hiding?.suspendPage()
+        selected?.phoneFill?.close()
         selected = document
         explicitOffer = null
         refresh()
     }
 
     fun onHostFocus() { refresh() }
+
+    fun pictureOwnsViewport(document: Document?): Boolean =
+        (dialog as? PageShot)?.ownsViewport(document) == true
 
     fun setChromeVisible(visible: Boolean) {
         if (chromeVisible == visible) return
@@ -197,7 +239,19 @@ internal class PageTools(
         !activity.isDestroyed && chromeVisible && selected === document && document.session.isOpen
 
     private fun refresh() {
-        translateLook.apply(activity.toolV12())
+        selected?.let { document ->
+            if (document.loaded && isCurrent(document)) {
+                document.appearance.show(line, document.url, document.source.partPort, document.source::applyStyle)
+            }
+        }
+        selected?.phoneFill?.refresh()
+        if (line || selected?.hiding?.active == true) selected?.hiding?.refresh()
+        if (!privateMode && !closed && (line || reading != null)) {
+            // Successful loads enqueue their visit on this UI turn. Attach only after that write.
+            main.removeCallbacks(refreshReading)
+            main.post(refreshReading)
+        }
+        translateLook.apply(activity.toolV12(), line)
         val page = available()
         applyZoom(selected)
         readerIcon.visibility = if (page?.source?.available == true && settings.suggestReader) View.VISIBLE else View.GONE
@@ -211,9 +265,14 @@ internal class PageTools(
             translateMessage.text = when {
                 translation.busy -> activity.getString(R.string.page_translating)
                 translation.failed -> activity.getString(R.string.page_translation_unavailable)
+                line && translation.translated -> activity.getString(R.string.line_translated_from, languageName(pair.from))
                 else -> activity.getString(R.string.page_translate_pair, languageName(pair.from), languageName(pair.to))
             }
-            translateButton.setText(if (translation.translated) R.string.page_translation_restore else R.string.page_translate)
+            translateButton.setText(when {
+                !translation.translated -> R.string.page_translate
+                line -> R.string.line_original
+                else -> R.string.page_translation_restore
+            })
             translateButton.isEnabled = !translation.busy
         }
         page?.translation?.maybeTranslateAutomatically()
@@ -230,6 +289,19 @@ internal class PageTools(
 
     private fun showTranslationOptions(page: Document) {
         if (!isCurrent(page) || page.translation.pair == null) return
+        if (line) {
+            val pair = page.translation.pair ?: return
+            val generation = page.generation
+            fun current() = isCurrent(page) && page.generation == generation && page.translation.pair == pair
+            return show(activity.lineTranslationOptions(languageName(pair.from), page.translation.always, page.translation.never,
+                { if (current()) page.translation.setAlways(it) },
+                { value ->
+                    if (current()) {
+                        if (value) explicitOffer = null
+                        page.translation.setNever(value)
+                    }
+                }))
+        }
         val v12 = activity.toolV12()
         val palette = V12Tokens.palette(activity)
         val content = activity.toolColumn()
@@ -280,7 +352,7 @@ internal class PageTools(
             Unit
         }
         val next = ReaderWindow(activity, privateMode, page.runtime, request, url, page.title, style,
-            guardedSend, listen, notification) {
+            guardedSend, listen, notification, if (line) readerChrome?.invoke() else null) {
             reader = null
             readerIcon.isSelected = false
         }
@@ -292,11 +364,36 @@ internal class PageTools(
         // Several owner windows can share the same Gecko runtime. Background windows never select its zoom.
         if (!fromZoomControls && !activity.hasWindowFocus()) return
         val runtime = page?.runtime ?: return
-        applyPageZoom(runtime, activity, settings, page.url)
+        val percent = if (line) page.appearance.at(page.url).zoom else settings.zoom.at(page.url)
+        applyPageZoom(runtime, activity, settings, page.url, percent)
+    }
+
+    fun gestureSize(page: Document): Int? = if (line && !closed && page === selected &&
+        page.loaded && page.session.isOpen && activity.hasWindowFocus()) page.appearance.at(page.url).zoom else null
+
+    fun resizeText(page: Document, percent: Int): Int? {
+        if (gestureSize(page) == null) return null
+        val applied = SiteZoom.clamp(percent)
+        if (!page.appearance.choose(page.url, page.appearance.at(page.url).copy(zoom = applied))) return null
+        applyZoom(page)
+        return applied
     }
 
     private fun showZoom(page: Document) {
         val url = page.url ?: return
+        if (line) {
+            val generation = page.generation
+            val source = page.source
+            val peer = source.partPort
+            val savedSite = siteKey(url)?.takeUnless { privateMode || page.session.settings.usePrivateMode }
+            return show(activity.lineZoom(page.appearance.at(url), desktop?.invoke(), savedSite, peer != null) { value ->
+                if (!line || !isCurrent(page) || generation != page.generation || page.url != url ||
+                    peer !== source.partPort || !page.appearance.choose(url, value)) return@lineZoom false
+                page.appearance.show(true, url, peer, source::applyStyle)
+                applyZoom(page, fromZoomControls = true)
+                true
+            })
+        }
         val v12 = activity.toolV12()
         val palette = V12Tokens.palette(activity)
         val content = activity.toolColumn()
@@ -347,6 +444,31 @@ internal class PageTools(
 
     private fun showPrint(page: Document) {
         val generation = page.generation
+        val destination = savePrintedPdf
+        val url = page.url
+        if (line && !privateMode && destination != null && url != null && !page.session.settings.usePrivateMode) {
+            fun current() = isCurrent(page) && line && page.generation == generation && page.url == url &&
+                savePrintedPdf === destination && !page.session.settings.usePrivateMode
+            if (!current()) return
+            printWindow?.close()
+            lateinit var next: PrintWindow
+            next = PrintWindow(activity, readerChrome?.invoke(), toolUrl(url)?.host.orEmpty(), ::current,
+                original = { ready ->
+                    if (!current()) ready(null)
+                    else page.session.saveAsPdf().accept({ input -> activity.runOnUiThread { ready(input) } },
+                        { activity.runOnUiThread { ready(null) } })
+                },
+                send = { input, keep ->
+                    if (!current()) BrowserDownloads.discard(input)
+                    else if (keep) destination(page.session, url, input)
+                    else printDocument(page, input, ::current)
+                },
+                retired = { if (printWindow === next) printWindow = null },
+            )
+            printWindow = next
+            next.show(page.source, url)
+            return
+        }
         choices(R.string.page_print_or_pdf, listOf(
             R.string.page_print to { if (isCurrent(page) && page.generation == generation) printPage(page) },
             R.string.page_save_pdf to { if (isCurrent(page) && page.generation == generation) savePdf() },
@@ -365,31 +487,57 @@ internal class PageTools(
                     if (ownsPage()) notice(R.string.page_print_unavailable)
                     return@print
                 }
-                val previous = page.view.activityContextDelegate
-                try {
-                    page.view.activityContextDelegate = GeckoView.ActivityContextDelegate { activity }
-                    val result = page.view.printDelegate?.onPrintWithStatus(input)
-                    if (result == null) {
-                        BrowserDownloads.discard(input)
-                        notice(R.string.page_print_unavailable)
-                    } else result.accept({}, {
-                        BrowserDownloads.discard(input)
-                        activity.runOnUiThread { if (ownsPage()) notice(R.string.page_print_unavailable) }
-                    })
-                } catch (_: RuntimeException) {
-                    BrowserDownloads.discard(input)
-                    notice(R.string.page_print_unavailable)
-                } finally {
-                    page.view.activityContextDelegate = previous
-                }
+                printDocument(page, input, ::ownsPage)
             }
         }, { activity.runOnUiThread { if (ownsPage()) notice(R.string.page_print_unavailable) } })
+    }
+
+    private fun printDocument(page: Document, input: InputStream, ownsPage: () -> Boolean) {
+        val previous = page.view.activityContextDelegate
+        try {
+            page.view.activityContextDelegate = GeckoView.ActivityContextDelegate { activity }
+            val result = page.view.printDelegate?.onPrintWithStatus(input)
+            if (result == null) {
+                BrowserDownloads.discard(input)
+                notice(R.string.page_print_unavailable)
+            } else result.accept({}, {
+                BrowserDownloads.discard(input)
+                activity.runOnUiThread { if (ownsPage()) notice(R.string.page_print_unavailable) }
+            })
+        } catch (_: RuntimeException) {
+            BrowserDownloads.discard(input)
+            notice(R.string.page_print_unavailable)
+        } finally {
+            page.view.activityContextDelegate = previous
+        }
     }
 
     private fun showShare(page: Document) {
         val url = page.url ?: return
         val generation = page.generation
         fun valid() = isCurrent(page) && page.generation == generation
+        if (line) {
+            val pdf: (() -> Unit)? = if (privateMode || !page.loaded) null else ({ if (valid()) showPrint(page) })
+            val host = if (privateMode) null else page.view.lineHost()
+            val targets = host?.let { owner ->
+                val initial = owner.page ?: return@let null
+                val services = owner.services
+                fun current(): Boolean {
+                    if (!valid() || !line || page.url != url || page.view.lineHost() !== owner ||
+                        owner.services !== services) return false
+                    val visible = owner.page ?: return false
+                    return !visible.isPrivate && visible.id == initial.id && visible.address == url &&
+                        visible.session === page.session
+                }
+                if (current()) SharePageTargets(services, ::current) { work -> main.post { work() } } else null
+            }
+            return show(activity.lineShare(url, !privateMode,
+                { selected -> if (valid()) copyLink(selected) }, { selected -> if (valid()) shareLink(selected) }, pdf,
+                page.title, targets) { words, receipt ->
+                if (receipt == null) host?.note(words)
+                else host?.note(words, activity.getString(R.string.line_menu_undo)) { receipt.undo() }
+            })
+        }
         choices(R.string.page_share, listOf(
             R.string.page_share_android to { if (valid()) shareLink(url) },
             R.string.page_copy_link to { if (valid()) copyLink(url) },
@@ -454,6 +602,8 @@ internal class PageTools(
     }
 
     private fun dismissDocumentTools() {
+        printWindow?.close()
+        selected?.hiding?.cancel()
         dialog?.dismiss()
         popover?.dismiss()
         reader?.close()
@@ -463,6 +613,10 @@ internal class PageTools(
 
     override fun close() {
         closed = true
+        selected?.phoneFill?.close()
+        main.removeCallbacks(refreshReading)
+        reading?.close()
+        reading = null
         dismissDocumentTools()
         selected = null
         settings.shareablePreferences.unregisterOnSharedPreferenceChangeListener(preferences)
@@ -489,9 +643,15 @@ internal class PageTools(
             url = { url }, supported = { supported == true }, selected = { isCurrent(this) }, changed = ::changed,
         )
         val source = ReaderSource(session, runtime, privateMode, drain, { url }, ::changed)
+        val hiding = HidePart(activity, this, privateMode) { line && isCurrent(this) && loaded }
+        val appearance = settings.documentStyle(session.settings.usePrivateMode)
+        val phoneFill = if (privateMode) null else org.lemma.browser.shell.autofill.PhoneFillReview(
+            activity, view, session, source, { url },
+        ) { line && isCurrent(this) && loaded && view.session === session }
         val readerReady = source.install()
 
         fun startNavigation(address: String) {
+            appearance.reset()
             generation++
             url = toolUrl(address)?.toASCIIString()
             loaded = false
@@ -530,6 +690,8 @@ internal class PageTools(
 
         override fun close() {
             if (selected === this) select(null)
+            phoneFill?.close()
+            hiding.close()
             translation.close()
             source.close()
         }
