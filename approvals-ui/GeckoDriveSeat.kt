@@ -722,6 +722,7 @@ class GeckoDriveSeat @JvmOverloads constructor(
 
     fun onPictureInPictureModeChanged(active: Boolean) = lifecycle.onPictureInPictureModeChanged(active)
 
+    private val merchantAllowed = allowsUri
     private var ownerCursor: Pair<ElementRef, () -> Unit>? = null
 
     private fun writeMessage(prompt: PasskeyPrompt) {
@@ -770,6 +771,14 @@ class GeckoDriveSeat @JvmOverloads constructor(
     }
 
     private fun renderState(state: DriveState) {
+        view.orderPage = if (state.mode == DriveMode.STOPPED) null else { offered ->
+            browser.orderPage { site ->
+                started && !closed && view.lineQuestions && activity.hasWindowFocus() && !offered.canRetry &&
+                    scheduler.nowMillis() < endAt && payment?.prompt === offered &&
+                    payment?.publishedStatus == PaymentStatus.YOUR_TURN && merchantAllowed(site) &&
+                    site.host == offered.site
+            }
+        }
         view.writeMessage = if (state.mode == DriveMode.STOPPED) null else ::writeMessage
         val target = reading?.takeIf { it.state === state }?.target
         // B48 Part F: a point or key approval is presented with its crop and key, bound to this exact approval.

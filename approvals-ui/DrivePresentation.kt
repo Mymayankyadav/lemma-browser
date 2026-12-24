@@ -280,6 +280,18 @@ data class DriveOrderConfirmation(
     val orderNumber: String? = null,
     val delivery: String? = null,
 ) {
+    companion object {
+        /** Never guess the year or weekday of an unlabelled or partial arrival date. */
+        internal fun arrivalDate(words: String?): java.time.LocalDate? {
+            if (words == null) return null
+            val named = DateTimeFormatter.ofPattern("EEEE d MMMM uuuu", java.util.Locale.ENGLISH)
+                .withResolverStyle(java.time.format.ResolverStyle.STRICT)
+            return sequenceOf(DateTimeFormatter.ISO_LOCAL_DATE, named).mapNotNull { format ->
+                runCatching { java.time.LocalDate.parse(words, format) }.getOrNull()
+            }.firstOrNull()
+        }
+    }
+
     internal fun visibleFor(mode: DriveMode, paymentActive: Boolean): Boolean =
         !paymentActive && (mode == DriveMode.STOPPED || mode == DriveMode.YOU_ARE_DRIVING)
 

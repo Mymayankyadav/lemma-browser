@@ -457,6 +457,27 @@ class PageMapper(
         }
     }
 
+    /** Fixed local fields from the Owner's current top document. No public map, pins, frames or screenshot. */
+    internal fun ownerOrder(document: URI, epoch: Long, current: () -> Boolean): CompletableFuture<Map<String, String>?> {
+        val active = port ?: return CompletableFuture.completedFuture(null)
+        fun same() = !closed && port === active && epoch == documentEpoch && current() &&
+            currentDocument?.invoke() == document
+        if (!same()) return CompletableFuture.completedFuture(null)
+        val options = JSONObject().put("personalRead", JSONObject().put("ownerTop", true))
+        return send(active, "owner-order", options, beforePost = ::same).handle { reply, failure ->
+            if (failure != null || !same() || reply?.opt("document") != document.toString()) return@handle null
+            val fields = reply.optJSONObject("data") ?: return@handle null
+            buildMap {
+                for (key in listOf("order", "shop", "arrival")) {
+                    val value = fields.opt(key) as? String ?: continue
+                    if (value.isNotBlank() && value.length <= 120 && value.none {
+                        it.isISOControl() || it.category == CharCategory.FORMAT || it in '\u2028'..'\u2029'
+                    }) put(key, value)
+                }
+            }
+        }
+    }
+
     /** Device-only cursor placement. The fixed operation accepts an existing reference, never words. */
     internal fun focusOwnerMessage(field: ElementRef, document: URI, epoch: Long): CompletableFuture<Boolean> {
         val active = port ?: return CompletableFuture.completedFuture(false)

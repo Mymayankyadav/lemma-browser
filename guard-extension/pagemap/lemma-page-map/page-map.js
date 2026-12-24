@@ -2357,6 +2357,57 @@ const lemmaPageMap = (() => {
     return document.activeElement === field;
   }
 
+  // Owner review only. Read visible labelled text on this document without consulting the
+  // payment state, frames, hidden markup, input values or an assistant's map.
+  function ownerOrder() {
+    if (window !== window.top || document.visibilityState !== 'visible' || !document.body) return null;
+    const credentials = credentialState('drive');
+    if (!credentials) return null;
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const labels = /^(order(?: number| no\.?)?|shop|sold by|merchant|from|arrives|arrival|delivery date|estimated delivery)\s*(?:(?:[:#]\s*|\s+)(.+))?$/i;
+    const result = {}, seen = new Set();
+    let pending, count = 0;
+    function safeReceiptText(element) {
+      for (let at = element; at; at = at.parentElement) {
+        if (pagePrivacy.editable(at) || pagePrivacy.sensitive(at) || pagePrivacy.sensitiveMarker(at) ||
+            pagePrivacy.masksText(getComputedStyle(at)) || at.matches('label,output,button,input,select,textarea,[contenteditable]')) return false;
+      }
+      return true;
+    }
+    function add(key, value) {
+      if (seen.has(key)) { delete result[key]; return; }
+      seen.add(key);
+      const safe = pagePrivacy.clean(value, credentials.secrets, 121);
+      if (safe.includes(pagePrivacy.MASK) || !safe || safe.length > 120 ||
+          /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(safe)) return;
+      if (key === 'order' && !/^(?=[A-Za-z0-9._/-]{2,64}$)(?=.*\d)[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(safe)) return;
+      if (key === 'shop' && !/^[\p{L}\p{N}][\p{L}\p{M}\p{N} .,&'’-]{0,99}$/u.test(safe)) return;
+      if (key === 'arrival' && !/^(?:\d{4}-\d\d-\d\d|[\p{L}\p{M}0-9 ,.-]{2,48})$/u.test(safe)) return;
+      result[key] = safe;
+    }
+    while (walker.nextNode()) {
+      if (++count > 4000) return null;
+      const node = walker.currentNode, parent = node.parentElement;
+      if (!parent || !node.data.trim()) continue;
+      if (node.data.length > 180 || parent.closest('input,textarea,select,button,[contenteditable],script,style,noscript,template') ||
+          !safeReceiptText(parent) || hiddenAncestry(parent) || !visiblePageRect(node, [])) { pending = null; continue; }
+      const words = node.data.trim().replace(/\s+/g, ' ');
+      const line = words.match(labels);
+      if (line) {
+        const name = line[1].toLowerCase();
+        const key = name.startsWith('order') ? 'order' : /^(arriv|delivery|estimated)/.test(name) ? 'arrival' : 'shop';
+        pending = null;
+        if (line[2]) add(key, line[2]);
+        else pending = { key, parent };
+      } else if (pending) {
+        const from = pending.parent;
+        if (from === parent || from.nextElementSibling === parent || from.contains(parent)) add(pending.key, words);
+        pending = null;
+      }
+    }
+    return result;
+  }
+
   function heldRedactionSecrets(snapshot) {
     if (!snapshots.has(snapshot)) return null;
     const credentials = credentialState();
@@ -3537,7 +3588,7 @@ const lemmaPageMap = (() => {
     return { applied: node.value === replacement };
   }
 
-  return { guideMap, guideStep, guideDate, mediaInfo, mediaDownloadProof, read, review, validateRead, focusOwnerMessage, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
+  return { guideMap, guideStep, guideDate, mediaInfo, mediaDownloadProof, read, review, validateRead, focusOwnerMessage, ownerOrder, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
     frameRoute, frameBoxes, frameContentBox, frameClip, embeddingFrames, routedFrame, registerPointTarget, publicationRoutes, publishSnapshot, retirePersonalReads, hasSnapshot, fileTargets, nestedRepeats,
     viewport, viewportRect, hiddenAncestry, roleOf, clickableRole, liveNames, unprovedNames, confirmedEditorName,
     companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,

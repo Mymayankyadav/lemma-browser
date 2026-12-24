@@ -12,14 +12,17 @@ import org.lemma.browser.agent.DriveAuditEvent
 import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveState
+import org.lemma.browser.agent.GeckoDriveBrowser
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.payment.PaymentPrompt
 import org.lemma.browser.approvals.BrowserSurfaceOptions
 import org.lemma.browser.approvals.BrowserSurfaceTheme
 import org.lemma.browser.approvals.DriveActivityLog
 import org.lemma.browser.approvals.DriveChrome
+import org.lemma.browser.approvals.look.Undo
 
-/** Mounted production controls. The document, clock and reopening callback are stand-ins. */
+/** Mounted production controls. Only the document, reminder service and clock are stand-ins. */
 class B69DriveOwnerFixture(context: Context) {
     private val options = BrowserSurfaceOptions(enabled = true, theme = BrowserSurfaceTheme.DAY, v12 = true, line = true)
     private val clock = object : DriveScheduler {
@@ -28,6 +31,9 @@ class B69DriveOwnerFixture(context: Context) {
         override fun dispatch(action: () -> Unit) = action()
     }
     private var returns = 0
+    private var reads = 0
+    private var reminders = 0
+    private var undos = 0
     private var opened = 0
     val chrome = DriveChrome(context, options.palette(context), clock, {}, { returns++ }, {},
         { _, _ -> false }, { CompletableFuture.completedFuture(null) }, { CompletableFuture.completedFuture(null) })
@@ -71,5 +77,53 @@ class B69DriveOwnerFixture(context: Context) {
         check(opened == 1 && returns == 0)
         check(chrome.stepPicture(entry) == null && log.retainedPictures.isEmpty() && !pixels.isRecycled)
         pixels.recycle()
+    }
+
+    fun confirmPayment() {
+        var document = 0
+        chrome.orderPage = {
+            val bound = document
+            GeckoDriveBrowser.OrderPage("https://shop.invalid", { document == bound }) {
+                reads++
+                CompletableFuture.completedFuture(mapOf("arrival" to "2099-12-26", "order" to "ORDER-8"))
+            }
+        }
+        chrome.setOrderReminder { reminder, current, done ->
+            check(current() && reminder.address == "https://shop.invalid" && reminder.day.toString() == "2099-12-26")
+            check(reminder.sentence.startsWith("Remind me on ") && !reminder.sentence.contains("ORDER-8"))
+            reminders++
+            done(Undo { undos++ })
+        }
+        chrome.update(DriveState(DriveMode.YOUR_TURN), "Claude", "Task", 181_000L,
+            payment = PaymentPrompt("shop.invalid", "₹50"))
+        check(reads == 0 && returns == 0 && reminders == 0)
+        check(button("Give back").performClick())
+        val stale = button("I’ve paid")
+        document++
+        stale.performClick()
+        check(reads == 0 && returns == 0 && reminders == 0)
+        check(chrome.dismissSheet())
+        check(button("Give back").performClick() && button("Not yet").performClick())
+        check(reads == 0 && returns == 0 && reminders == 0)
+        check(button("Give back").performClick() && button("I’ve paid").performClick())
+        check(reads == 1 && returns == 0 && reminders == 0)
+    }
+
+    fun requestReminder() {
+        val old = button("Remind me on ")
+        check(old.performClick())
+        old.performClick()
+        check(reminders == 1 && returns == 0)
+    }
+
+    fun finishReview() {
+        check(button("Undo reminder").performClick() && undos == 1)
+        check(button("Done").performClick() && returns == 0)
+        check(button("Give back").performClick() && button("I’ve paid").performClick())
+    }
+
+    fun returnAfterReview() {
+        check(reads == 2 && returns == 0 && reminders == 1)
+        check(button("Give it back").performClick() && returns == 1)
     }
 }

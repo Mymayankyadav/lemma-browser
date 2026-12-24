@@ -548,6 +548,35 @@ class GeckoDriveBrowser(
         tab.session.loadUri(uri.toASCIIString())
     }
 
+    internal class OrderPage(
+        val origin: String?,
+        val current: () -> Boolean,
+        val read: () -> CompletableFuture<Map<String, String>?>,
+    )
+
+    /** Bind at Give back, but read nothing until the Owner separately confirms payment. */
+    internal fun orderPage(allowed: (URI) -> Boolean): OrderPage? {
+        val binding = readBinding() ?: return null
+        val tab = tabs[activeId] ?: return null
+        val site = binding.context.page
+        val original = taskTabBinding(tab.id) ?: return null
+        fun current() = mode in setOf(DriveMode.YOU_ARE_DRIVING, DriveMode.YOUR_TURN) &&
+            tabs[activeId] === tab && currentTabBinding() == original && taskTabBinding(tab.id) == original &&
+            readBinding() == binding && allowed(site)
+        if (!current()) return null
+        // Only a confirmed Personal task may offer a persistent reminder. Never pass the checkout path.
+        val origin = site.screenedDriveOrigin()?.takeIf {
+            original.profile == DriveTabProfile.PERSONAL && site.httpsDriveOrigin() != null
+        }
+        var used = false
+        return OrderPage(origin, ::current) {
+            if (used || !current()) CompletableFuture.completedFuture(null) else {
+                used = true
+                tab.mapper.ownerOrder(site, binding.documentEpoch, ::current)
+            }
+        }
+    }
+
     internal enum class TabEnd { CLOSED, PROCESS_LOST }
     internal var onTaskPageEnded: ((TabEnd, (() -> Boolean)?) -> Unit)? = null
 

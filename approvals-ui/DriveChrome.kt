@@ -64,6 +64,9 @@ import org.lemma.browser.agent.visual.DriveScreenshot
 import org.lemma.browser.core.ActivityShieldedWindow
 import org.lemma.browser.core.NameShield
 import org.lemma.browser.core.PrivateNames
+import org.lemma.browser.agent.GeckoDriveBrowser
+import org.lemma.browser.approvals.look.Reminder
+import org.lemma.browser.approvals.look.Undo
 import org.lemma.browser.core.R
 import java.util.concurrent.CompletableFuture
 import kotlin.math.roundToInt
@@ -806,6 +809,9 @@ class DriveChrome(
             state.approval != null || approval != null || payment != null) pausedAside = false
         if (state.mode != DriveMode.DRIVING || payment != null || approval != null || state.approval != null ||
             task != this.task || client != reportedClient || expiresAt != sessionEnd) clearBlockedOffer()
+        if (state.mode == DriveMode.STOPPED || state.mode == DriveMode.DRIVING ||
+            payment !== orderReview?.payment || task != this.task || client != reportedClient || expiresAt != sessionEnd)
+            orderReview = null
         if (state.mode != DriveMode.YOU_ARE_DRIVING || payment != null || task != this.task ||
             client != reportedClient || expiresAt != sessionEnd) lostPage = null
         if (state.mode == DriveMode.STOPPED || task != this.task ||
@@ -859,6 +865,7 @@ class DriveChrome(
             return true
         }
         if (usesV8Surfaces && paymentPrompt != null && sheet != null) {
+            orderReview = null
             revealPaymentCheckout()
             return true
         }
@@ -1044,6 +1051,7 @@ class DriveChrome(
 
     override fun onDetachedFromWindow() {
         lostPage = null
+        orderReview = null
         clearTaskPictures()
         pausedAside = false
         clearBlockedOffer()
@@ -1169,6 +1177,7 @@ class DriveChrome(
                 }
             }
             approval != null -> renderApproval(approval, version)
+            lineQuestions && visible && orderReview != null -> renderReceipt(checkNotNull(orderReview))
             usesV8Surfaces && visible && paymentPrompt != null && !paymentCheckoutVisible -> {
                 renderPaymentSheet(checkNotNull(paymentPrompt), version)
             }
@@ -1364,7 +1373,7 @@ class DriveChrome(
             }
             payment != null && paymentCheckoutVisible ->
                 button(if (paymentLaunch.reported) "Done, I paid" else "Give back",
-                    "Give back to $recipient after your payment handover", primary = true, press = giveBack)
+                    "Give back to $recipient after your payment handover", primary = true) { returnFromPayment(payment) }
             presentation.action == DriveBandAction.TAKE_OVER -> button("Take over", "Take over browsing", press = takeOver)
             pausedAside && presentation.action == DriveBandAction.GIVE_BACK -> {
                 val title = context.getString(R.string.line_drive_continue)
@@ -1384,13 +1393,53 @@ class DriveChrome(
         return createV8DriveBand(presentation, action, stopDescription, stop)
     }
 
+    internal var orderPage: ((PaymentPrompt) -> GeckoDriveBrowser.OrderPage?)? = null
+    private var orderReview: DriveOrderReview? = null
+    private var orderReminder: ((Reminder, () -> Boolean, (Undo?) -> Unit) -> Unit)? = null
+
+    fun setOrderReminder(create: ((Reminder, () -> Boolean, (Undo?) -> Unit) -> Unit)?) {
+        if (orderReminder === create) return
+        orderReminder = create
+        if (orderReview != null) {
+            orderReview = null
+            render()
+        }
+    }
+
+    /** Return is an Owner tap. Keep the drive paused while confirming and reviewing the local result. */
+    private fun returnFromPayment(payment: PaymentPrompt) {
+        if (paymentPrompt !== payment || orderReview != null) return
+        val source = orderPage
+        if (!lineQuestions || source == null) return giveBack()
+        if (!hasWindowFocus() || !isAttachedToWindow || sessionEnd <= scheduler.nowMillis()) return
+        val local = source(payment)
+        orderReview = DriveOrderReview(payment, local)
+        render()
+    }
+
+    private fun renderReceipt(review: DriveOrderReview) {
+        fun current() = orderReview === review && lineQuestions && isAttachedToWindow && hasWindowFocus() &&
+            state.mode != DriveMode.STOPPED && sessionEnd > scheduler.nowMillis() &&
+            paymentPrompt === review.payment && review.page?.current?.invoke() != false
+        val body = review.content(this, ::current, ::render, orderReminder) { resume ->
+            if (current()) {
+                orderReview = null
+                paymentCheckoutVisible = true
+                if (resume) giveBack()
+                render()
+            }
+        }
+        val title = context.getString(R.string.line_order_title)
+        modal(body, title, approvalHeader(title) { if (orderReview === review) stop() }, R.id.b40_payment_sheet)
+    }
+
     private fun renderPaymentSheet(payment: PaymentPrompt, version: Long) {
         val body = createPaymentSheet(payment, paymentPayee, {
             if (rev == version && paymentPrompt === payment) revealPaymentCheckout()
         }, {
             if (rev == version && paymentPrompt === payment) retryPayment()
         }, {
-            if (rev == version && paymentPrompt === payment) giveBack()
+            if (rev == version && paymentPrompt === payment) returnFromPayment(payment)
         })
         val header = approvalHeader("UPI payment") { if (rev == version && paymentPrompt === payment) stop() }
         modal(body, "UPI payment", header, surfaceId = R.id.b40_payment_sheet)
@@ -1917,6 +1966,13 @@ class DriveChrome(
     private fun tick(version: Long) {
         if (rev != version) return
         val now = scheduler.nowMillis()
+        val activeReview = orderReview
+        if (activeReview != null && (!lineQuestions || now >= sessionEnd || paymentPrompt !== activeReview.payment ||
+                activeReview.page?.current?.invoke() == false)) {
+            orderReview = null
+            render()
+            return
+        }
         val pillDelay = updateSessionPill(now)
         if (usesV8Surfaces) {
             if (yourTurnTimeout.expired(now)) {

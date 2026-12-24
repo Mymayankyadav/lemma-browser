@@ -713,7 +713,7 @@ function connectLemmaPage() {
     const { request, operation, options } = message;
     let endRead;
     try {
-      const isRead = ['settle-start', 'settle-sample', 'read', 'read-review', 'media-info', 'frame-boxes'].includes(operation);
+      const isRead = ['settle-start', 'settle-sample', 'read', 'read-review', 'media-info', 'frame-boxes', 'owner-order'].includes(operation);
       const grant = isRead ? bindPersonalRead(options?.personalRead) : null;
       // A second publication must never queue behind the first and miss its own abort.
       while (framePublication && ['read', 'read-review', 'media-info', 'frame-boxes', 'input-prepare'].includes(operation)) {
@@ -774,6 +774,9 @@ function connectLemmaPage() {
         });
       }
       else if (operation === 'read-validate') data = lemmaPageMap.validateRead(options.snapshot, true);
+      else if (operation === 'owner-order') {
+        data = grant?.ownerTop === true && currentPersonalRead(grant) ? lemmaPageMap.ownerOrder() : null;
+      }
       else if (operation === 'owner-message-focus') {
         data = lemmaPageMap.focusOwnerMessage(options.snapshot, options.ref);
       }

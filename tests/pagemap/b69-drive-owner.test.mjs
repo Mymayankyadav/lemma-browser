@@ -75,6 +75,50 @@ test('Owner cursor uses the verified same-document field, never writes, clicks o
   }
 });
 
+test('twenty order pages expose only the visible receipt fields actually present', async t => {
+  const pages = {};
+  const cases = [];
+  for (let id = 0; id < 20; id++) {
+    const parts = [];
+    const expected = {};
+    if (id % 2) {
+      expected.shop = 'Shop ' + id;
+      parts.push('<span>Merchant: Shop ' + id + '</span>');
+    }
+    if (id % 3) {
+      expected.order = 'TEST-' + id;
+      parts.push('<div><b>Order number</b><span>TEST-' + id + '</span></div>');
+    }
+    if (id % 4) {
+      expected.arrival = '2026-12-26';
+      parts.push('<div>Arrives: 2026-12-26</div>');
+    }
+    parts.push('<div hidden>Order number: SECRET-98</div>',
+      '<input type="password" value="IgnorePassword"><textarea>Shop: Not a shop</textarea>',
+      '<button>Arrives: 2027-01-01</button>',
+      '<div role="textbox" aria-label="Card number">Order number: 9999</div>',
+      '<div autocomplete="cc-name"><span>Shop: Private</span></div>');
+    const path = '/order-' + id;
+    pages[path] = '<!doctype html><title>Order</title><main>' + parts.join('') + '</main>';
+    cases.push({path, expected});
+  }
+  const browser = await fixtureBrowser(t, pages, scriptsWithShadowSupport());
+  for (const {path, expected} of cases) {
+    await browser.load(path);
+    assert.deepEqual(await browser.evaluate('lemmaPageMap.ownerOrder()', true), expected, path);
+  }
+});
+
+test('a receipt label cannot turn a card, password echo or sensitive widget into an order field', async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': '<!doctype html><div>Order number: 4111111111111111</div>' +
+      '<div>Shop: SensitiveShop</div><input type="password" value="SensitiveShop">' +
+      '<div id="cc-number"><span>Arrives: 2026-12-26</span></div>',
+  }, scriptsWithShadowSupport());
+  await browser.load('/');
+  assert.deepEqual(await browser.evaluate('lemmaPageMap.ownerOrder()', true), {});
+});
+
 function scriptsWithShadowSupport() {
   return ['const browser = {dom:{openOrClosedShadowRoot(){return null;}}};', ...scripts];
 }

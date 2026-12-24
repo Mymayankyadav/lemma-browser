@@ -6,7 +6,7 @@ import android.test.InstrumentationTestCase
 import org.lemma.browser.core.B69DriveOwnerFixture
 
 class B69DriveOwnerTest : InstrumentationTestCase() {
-    fun testOnlyOwnerTapReopensAndStopClearsPictures() {
+    fun testOnlyOwnerTapsReopenReadRemindOrReturn() {
         val test = instrumentation
         val activity = test.startActivitySync(Intent(test.targetContext, LinePartsActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as LinePartsActivity
@@ -18,6 +18,13 @@ class B69DriveOwnerTest : InstrumentationTestCase() {
             }
             test.waitForIdleSync()
             test.runOnMainSync { fixture.exercisePicturesAndReopen() }
+            test.runOnMainSync { fixture.confirmPayment() }
+            test.waitForIdleSync()
+            test.runOnMainSync { fixture.requestReminder() }
+            test.waitForIdleSync()
+            test.runOnMainSync { fixture.finishReview() }
+            test.waitForIdleSync()
+            test.runOnMainSync { fixture.returnAfterReview() }
         } finally {
             test.runOnMainSync { activity.finish() }
         }
