@@ -71,17 +71,18 @@ internal class GroupReadingSetup(private val w: GroupReadingWindow, private val 
             }
             body.addView(inset(row, y = 0))
         }
-        val foot = pair()
         val schedule = services.remindWeekly
-        if (schedule != null && initial.enabled) foot.addView(button(R.string.line_read_disable, LineButtons.Style.SECOND) {
-            save(false)
-        }, half())
         val prominent = initial.enabled || schedule == null
-        foot.addView(button(if (initial.enabled) R.string.line_read_start else R.string.line_read_try_now,
+        val start = button(if (initial.enabled) R.string.line_read_start else R.string.line_read_try_now,
             if (prominent) LineButtons.Style.MAIN else LineButtons.Style.SECOND) {
             if (!saving) { if (chosen.isEmpty()) pick(true) else begin(chosen, ask) }
-        }, half())
-        if (schedule != null && !initial.enabled) foot.addView(button(R.string.line_read_setup) { save(true) }, half())
+        }
+        val foot = when {
+            schedule == null -> start
+            initial.enabled -> LineButtons.pair(activity,
+                button(R.string.line_read_disable, LineButtons.Style.SECOND) { save(false) }, start)
+            else -> LineButtons.pair(activity, start, button(R.string.line_read_setup) { save(true) })
+        }
         screen(body, foot)
     }
 

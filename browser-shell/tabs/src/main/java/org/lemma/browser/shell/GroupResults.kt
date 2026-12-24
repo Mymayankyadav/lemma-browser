@@ -57,14 +57,12 @@ internal class GroupResults(
                 text(R.string.line_read_was_now, date(before), date(after)) else describe(row)
             body.addView(inset(activity.lineWords(row.page.title, LineTypes.second, LineWords.quiet), y = 4))
             body.addView(inset(activity.lineWords(value, LineType(27f, 33f, 630), LineWords.leafWords), y = 4))
-            val actions = pair()
-            actions.addView(button(R.string.line_read_open) { open(row) }, half())
             val calendar = services.moveInCalendar
-            if (ask.what == "date" && calendar != null && before != null && after != null) {
-                actions.addView(button(R.string.line_read_move, LineButtons.Style.SECOND) {
+            val actions = if (ask.what == "date" && calendar != null && before != null && after != null) {
+                LineButtons.pair(activity, button(R.string.line_read_move) {
                     if (same() && watching()) calendar(row.page.title, LocalDate.parse(before), LocalDate.parse(after))
-                }, half())
-            }
+                }, button(R.string.line_read_open, LineButtons.Style.SECOND) { open(row) })
+            } else button(R.string.line_read_open) { open(row) }
             body.addView(inset(actions))
         }
         if (changed.isNotEmpty() && others.isNotEmpty()) body.addView(inset(activity.lineWords(

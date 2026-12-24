@@ -202,10 +202,9 @@ internal class GroupReadingWindow(
         }
         val foot = column().apply {
             addView(activity.lineWords(text(R.string.line_read_watching), LineTypes.second, LineWords.quiet), wide())
-            addView(pair().apply {
-                addView(button(R.string.line_read_watch, LineButtons.Style.SECOND, change), half())
-                addView(LineButtons.button(activity, activity.getText(Signs.string.line_stop), LineButtons.Style.STOP, stop), half())
-            }, wide())
+            addView(LineButtons.pair(activity,
+                button(R.string.line_read_watch, LineButtons.Style.SECOND, change),
+                LineButtons.button(activity, activity.getText(Signs.string.line_stop), LineButtons.Style.STOP, stop)), wide())
         }
         screen(body, foot)
     }
