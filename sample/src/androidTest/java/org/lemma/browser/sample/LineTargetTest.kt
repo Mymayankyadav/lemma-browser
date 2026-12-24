@@ -299,6 +299,65 @@ class LineTargetTest : InstrumentationTestCase() {
         c.expect(stopped == 1, "one Stop action") { stopped }
     }
 
+    /** These are the same paired footer controls used by setup, progress and changed dates. */
+    fun testGroupReadingButtonsAndWatchStopStayReachable() = matrix { c, width ->
+        fun bounds(root: ViewGroup, label: String): Rect {
+            val matches = root.tree().filter { it.isClickable && it.getTag(R.id.line_box) == label }
+            c.expect(matches.size == 1, "one action for $label") { matches.cellSizes() }
+            val action = matches.single()
+            val box = Rect(0, 0, action.width, action.height)
+            root.offsetDescendantRectToMyCoords(action, box)
+            val words = action.label()
+            c.expect(box.left >= 0 && box.top >= 0 && box.right <= root.width && box.bottom <= root.height &&
+                box.width() >= c.lineDp(48) && box.height() >= c.lineDp(48) && words.text.toString() == label &&
+                words.layout.lineCount > 0 && words.layout.getEllipsisCount(words.layout.lineCount - 1) == 0,
+                "whole label and 48dp target for $label") { "$box in ${root.width}x${root.height} ${words.text}" }
+            c.expect(action.isEnabled && action.performClick(), "enabled $label") { action }
+            return box
+        }
+        val stop = c.getString(R.string.line_stop)
+        val pairs = listOf(
+            c.getString(org.lemma.browser.shell.R.string.line_read_try_now) to
+                c.getString(org.lemma.browser.shell.R.string.line_read_setup),
+            c.getString(org.lemma.browser.shell.R.string.line_read_disable) to
+                c.getString(org.lemma.browser.shell.R.string.line_read_start),
+            c.getString(org.lemma.browser.shell.R.string.line_read_watch) to stop,
+            c.getString(org.lemma.browser.shell.R.string.line_read_move) to
+                c.getString(org.lemma.browser.shell.R.string.line_read_open),
+        )
+        for ((first, second) in pairs) {
+            val pressed = mutableListOf<String>()
+            val pair = LineButtons.pair(c,
+                LineButtons.button(c, first, if (first == pairs.last().first) LineButtons.Style.MAIN else LineButtons.Style.SECOND) {
+                    pressed += first
+                },
+                LineButtons.button(c, second, when {
+                    second == stop -> LineButtons.Style.STOP
+                    first == pairs.last().first -> LineButtons.Style.SECOND
+                    else -> LineButtons.Style.MAIN
+                }) { pressed += second })
+            pair.fit(width - 16)
+            val left = bounds(pair, first)
+            val right = bounds(pair, second)
+            c.expect(if (c.lineLarge) left.bottom <= right.top else left.right <= right.left,
+                "separate group actions at the current text size") { "$left, $right" }
+            c.expect(pressed == listOf(first, second), "one tap per group action") { pressed }
+        }
+        val list = c.getString(org.lemma.browser.shell.R.string.line_read_list)
+        val progress = c.getString(org.lemma.browser.shell.R.string.line_read_reading, 2, 4)
+        var stops = 0
+        var returns = 0
+        val ring = LineStrip.progress(c, LineStrip.State.READ, 1, 4, progress) { returns++ }
+        val strip = LineStrip(c, LineStrip.State.READ, progress, "East Hill", list, { returns++ }, { stops++ }, ring)
+        strip.fit(width + 24)
+        val back = bounds(strip, list)
+        val end = bounds(strip, stop)
+        c.expect(!Rect.intersects(back, end) && ring.contentDescription == progress && ring.performClick() &&
+            returns == 2 && stops == 1, "separate Back to the list, progress and Stop actions") {
+            "$back, $end, returns=$returns, stops=$stops"
+        }
+    }
+
     fun testOnlyThe320WideOpenBarWithTextUsesStopAlone() = parts { activity ->
         for (night in listOf(false, true)) for (width in listOf(320, 360, 393, 412)) {
             val c = activity.display(width, night, 1f)

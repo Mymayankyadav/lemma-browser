@@ -498,7 +498,7 @@ object B28ToolbarFixtures {
     private fun assertDeniedAddressNotRestored(activity: MainActivity, blocked: String) {
         val database = Room.databaseBuilder(activity, TabDatabase::class.java,
             File(activity.noBackupFilesDir, TabDatabase.FILE_NAME).absolutePath)
-            .addMigrations(TabDatabase.MIGRATION_1_2, TabDatabase.MIGRATION_2_3).build()
+            .addMigrations(TabDatabase.MIGRATION_1_2, TabDatabase.MIGRATION_2_3, TabDatabase.MIGRATION_3_4).build()
         try {
             val snapshot = database.snapshot()
             val selected = checkNotNull(snapshot.status()).selected

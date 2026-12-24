@@ -706,6 +706,46 @@ class ManualTabView private constructor(
     /** Incoming handoffs are Personal only; they do not require a currently loaded page. */
     fun canReceivePersonalTab(): Boolean = !closed && !privateMode && !privateLocked
 
+    internal var readingWindow: GroupReadingWindow? = null
+
+    internal fun readingForeground(source: ReadingSource) =
+        tabs.snapshot.selected == source.selected && popups.isEmpty() && !privateLocked && !pictureInPicture &&
+            !tabs.switchPending && heldForSwitch == null && fullscreenPage == null
+
+    /** A watched routine retains this window's own Personal tray while its Drive seat is attached. */
+    internal fun groupSource(id: String, watched: Boolean): ReadingSource? {
+        if (Looper.myLooper() != Looper.getMainLooper() || !chromePreferences.lineLook || !canReceivePersonalTab() ||
+            !preferences.tabGroupsEnabled || activity.isFinishing || activity.isDestroyed || pictureInPicture ||
+            tabs.switchPending || heldForSwitch != null || restoreFailed) return null
+        if (watched) {
+            if (isAttachedToWindow) return null
+        } else if (!isAttachedToWindow || !isShown || windowVisibility != VISIBLE) return null
+        val snapshot = tabs.snapshot
+        if (snapshot.switchRecovery != null) return null
+        val group = snapshot.groups.singleOrNull { it.id == id } ?: return null
+        val entries = snapshot.tabs.filter { it.groupId == id }.map { tab ->
+            if (tabProfiles[tab.id]?.kind != TabProfileKind.PERSONAL) return null
+            val page = activePages[tab.id]
+            if (page?.switchingProfile == true || page?.session?.settings?.usePrivateMode == true) return null
+            val address = tab.address ?: return null
+            if (page?.actionAddress?.let { it != address } == true || store?.addressFor(address) == null) return null
+            ReadingTarget(tab.id, address, tab.title.ifBlank { tab.host ?: resources.getString(R.string.new_tab) },
+                true, page?.documentRevision)
+        }
+        if (entries.isEmpty()) return null
+        val room = store?.persistence as? PersonalRoomTabStore ?: return null
+        val layer = if (watched) activity.findViewById<FrameLayout>(android.R.id.content) ?: return null else panes
+        return ReadingSource(activity, layer, room.database(), group, entries, snapshot.selected)
+    }
+
+    internal fun allowsGroupRead(address: String): Boolean =
+        !closed && !privateMode && chromePreferences.lineLook && webAddress(address) != null &&
+            navigationRules.denialReason(address) == null
+
+    internal fun selectReadingPage(group: String, page: ReadingTarget) {
+        if (groupSource(group, false)?.pages?.contains(page) == true && selectFullTab(page.handle)) closeSwitcher()
+    }
+
     internal fun ownerReadingGroups(): List<ReadingGroup> {
         if (Looper.myLooper() != Looper.getMainLooper() || !chromePreferences.lineLook || !canReceivePersonalTab() ||
             !isAttachedToWindow || !isShown || windowVisibility != VISIBLE || !activity.hasWindowFocus() ||
@@ -1630,6 +1670,7 @@ class ManualTabView private constructor(
     /** Handles the focused UI first, then the current tab's navigation history. */
     fun handleBack(): Boolean {
         if (closed || privateLocked) return false
+        readingWindow?.let { it.back(); return true }
         if (privateCompanionPanel != null) {
             hidePrivateCompanion()
             return true
@@ -4050,6 +4091,7 @@ class ManualTabView private constructor(
     override fun close() {
         if (closed) return
         closed = true
+        readingWindow?.close()
         connection?.close()
         connection = null
         stopRestoreTracking()

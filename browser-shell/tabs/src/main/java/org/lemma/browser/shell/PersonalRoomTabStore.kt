@@ -28,18 +28,18 @@ internal fun PersonalTabStore.Companion.personal(context: Context, startPage: St
     return PersonalTabStore(file, startPage, PersonalRoomTabStore(app, database, legacy), restoreIdentity)
 }
 
-private class PersonalRoomTabStore(
+internal class PersonalRoomTabStore(
     private val app: Context,
     private val file: File,
     private val legacy: PersonalTabStore,
 ) : PersonalTabStore.Persistence {
     private var room: TabDatabase? = null
 
-    private fun database(): TabDatabase = room ?: run {
+    fun database(): TabDatabase = room ?: run {
         if (!file.exists()) legacy.load()?.let(::seedVersionOne)
         // ManualTabs publishes a change once this bounded local transaction commits, as in the B7 store.
         Room.databaseBuilder(app, TabDatabase::class.java, file.absolutePath)
-            .addMigrations(TabDatabase.MIGRATION_1_2, TabDatabase.MIGRATION_2_3)
+            .addMigrations(TabDatabase.MIGRATION_1_2, TabDatabase.MIGRATION_2_3, TabDatabase.MIGRATION_3_4)
             .allowMainThreadQueries()
             .build().also { room = it }
     }
@@ -137,6 +137,9 @@ private class PersonalRoomTabStore(
                 TabDatabase.Group(group.id, group.name, group.colour.name, group.badge, group.collapsed, position,
                     hidden[group.id], group.madeAt, group.fromTrail)
             })
+            // Groups are rewritten on every edit. Prune only once the final membership is durable.
+            dao.removeSchedules()
+            dao.removeFindings()
         }
         if (previous.recentlyClosed != next.recentlyClosed || previous.switchRecovery != next.switchRecovery) {
             dao.clearRecent()
