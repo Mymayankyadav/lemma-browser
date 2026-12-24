@@ -81,9 +81,10 @@ interface CompanionVideoFiles {
     /** Choosing an app does not attach it. The separate Watch action needs another owner tap. */
     fun choose(requestWatch: () -> Unit, dropped: () -> Unit): Boolean
     /** Display the host's ordinary, still unconfirmed code. A code is never send authority. */
-    fun offer(code: CompanionAttachOffer, stopped: () -> Unit): Boolean
+    fun offer(code: CompanionAttachOffer, call: java.util.UUID, stopped: () -> Unit): Boolean
     /** The caller owns the original JPEGs. On acceptance the composer owns a temporary copy. */
-    fun review(pictures: List<ByteArray>, question: String, current: () -> Boolean, dropped: () -> Unit): Boolean
+    fun review(pictures: List<ByteArray>, question: String, call: java.util.UUID,
+               current: () -> Boolean, dropped: () -> Unit): Boolean
     fun cancel()
 }
 

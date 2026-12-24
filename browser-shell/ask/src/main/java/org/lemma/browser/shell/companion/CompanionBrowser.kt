@@ -190,7 +190,13 @@ class CompanionBrowser private constructor(
         override fun resize(distance: Float) = drag(distance)
         override fun hide() { this@CompanionBrowser.hide() }
         override fun menu(anchor: View) = menuFor(anchor)
-        override fun stop() { tab?.group?.let(::stopGroup); refreshHeader() }
+        override fun stop() {
+            tab?.let { selected ->
+                video?.stopCall(selected)
+                stopGroup(selected.group)
+            }
+            refreshHeader()
+        }
         override fun keep() = keepHere()
         override fun addContext() = chooseChip()
         override fun keyboardVisible() = imeVisible()
@@ -509,6 +515,8 @@ class CompanionBrowser private constructor(
         private var choosing = false
         private var code: CompanionAttachOffer? = null
         private var review: VideoFileReview? = null
+        // Stop stays available in the reply after the last JPEG has already been wiped.
+        private var boundCall: Pair<CompanionTab, java.util.UUID>? = null
         val active get() = page != null
         val reviewing get() = review != null
         val offered get() = code != null
@@ -517,7 +525,20 @@ class CompanionBrowser private constructor(
         override fun hidden(page: org.lemma.browser.approvals.look.PageRef) = leave(page)
         override fun closed(page: org.lemma.browser.approvals.look.PageRef) = leave(page)
         private fun leave(ref: org.lemma.browser.approvals.look.PageRef) {
+            if (ref.id == boundCall?.first?.id || ref.isPrivate) unbind()
             if (active && (ref.id == page?.id || ref.isPrivate)) cancel()
+        }
+
+        fun unbind() { boundCall = null }
+
+        /** Only the owner's explicit Stop cancels a call. The host rechecks this exact id and page. */
+        fun stopCall(selected: CompanionTab) {
+            val (bound, id) = boundCall ?: return
+            unbind()
+            if (selected == bound && expanded && (offered || inlineVideo) && callPage(selected)) {
+                // A rejected or unavailable channel must never delay stopping Watch locally.
+                runCatching { host.calls?.invoke()?.cancel(selected.id, selected.group, id) }
+            }
         }
 
         private fun target(): CompanionTab? {
@@ -545,19 +566,25 @@ class CompanionBrowser private constructor(
             pending = dropped
             chooser.show(selected, watchFiles = {
                 choosing = false
-                if (page == selected && callPage(selected)) requestWatch() else cancel()
+                val joined = chooser.state?.takeIf { it.canSend }?.id
+                if (page == selected && callPage(selected) && joined != null) {
+                    boundCall = selected to joined
+                    requestWatch()
+                } else cancel()
             }, dropped = { if (choosing) cancel() })
             if (chooser.open) return true
             finish()
             return false
         }
 
-        override fun offer(code: CompanionAttachOffer, stopped: () -> Unit): Boolean {
+        override fun offer(code: CompanionAttachOffer, call: java.util.UUID, stopped: () -> Unit): Boolean {
             if (choosing || offered || reviewing || !CompanionWire.validCode(code.code) ||
                 code.expiresAt <= Instant.now()) return false
             val selected = target() ?: return false
             val owner = thread(selected)
+            if (boundCall?.let { it != (selected to call) } == true) return false
             if (owner.presence.current(Instant.now()) is CompanionPresence.Listening || owner.attachOffer != null) return false
+            boundCall = selected to call
             page = selected
             pending = stopped
             this.code = code
@@ -569,10 +596,12 @@ class CompanionBrowser private constructor(
         }
 
         override fun review(
-            pictures: List<ByteArray>, question: String, current: () -> Boolean, dropped: () -> Unit,
+            pictures: List<ByteArray>, question: String, call: java.util.UUID,
+            current: () -> Boolean, dropped: () -> Unit,
         ): Boolean {
             if (choosing || reviewing) return false
             val selected = target() ?: return false
+            if (boundCall?.let { it != (selected to call) } == true) return false
             val owner = thread(selected)
             val listener = (owner.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
                 ?: return false
@@ -583,6 +612,7 @@ class CompanionBrowser private constructor(
                 (owner.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment == listener &&
                 current()
             val batch = VideoFileReview.take(selected, pictures, question, ::allowed, dropped) ?: return false
+            boundCall = selected to call
             page = selected
             pending = null
             code = null
@@ -648,6 +678,7 @@ class CompanionBrowser private constructor(
 
         override fun cancel() {
             if (!active) return
+            unbind()
             if (expanded && (offered || reviewing)) hide() else finish()
         }
     }
@@ -852,6 +883,7 @@ class CompanionBrowser private constructor(
 
     fun hide(): Boolean {
         if (!expanded) return false
+        video?.unbind()
         val videoDraft = video?.active == true
         if (videoDraft) {
             if (video?.reviewing == true) tab?.let { thread(it).draft = "" }
