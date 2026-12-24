@@ -43,6 +43,25 @@ class CompanionCallSessionTest {
     private fun observe(tab: CompanionTab = page) = session.watch(host, tab) { visible }
     private fun publish(state: CompanionCallStatus) = host.watchers.last()(state)
 
+    @Test fun setupAndWakeAreSeparateChoicesAndAnExpiredSetupNeedsReplacement() {
+        val empty = CompanionCallStatus(CompanionCallPhase.NONE)
+        assertTrue(empty.canConfigure)
+        assertFalse(available.canConfigure)
+        assertFalse(empty.copy(configured = true).canConfigure)
+        assertFalse(empty.copy(limited = true).canConfigure)
+        assertTrue(empty.copy(phase = CompanionCallPhase.REPLACE, configured = true).canConfigure)
+        assertFalse(waiting.canConfigure)
+        assertFalse(joined.canConfigure)
+        observe()
+        publish(empty)
+        assertFalse(session.choose(empty, cloud))
+        val configured = available.copy(configured = true)
+        publish(configured)
+        assertTrue(host.calls.isEmpty() && host.codes == 0)
+        assertTrue(session.choose(configured, cloud))
+        assertEquals(listOf(cloud), host.calls)
+    }
+
     @Test fun noCallWithoutAChoice() {
         val thread = CompanionThread()
         observe()

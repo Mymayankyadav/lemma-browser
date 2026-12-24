@@ -248,7 +248,13 @@ class CompanionBrowser private constructor(
                 if (!expanded && open && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerBack()
                 if (!expanded && !open) unregisterBack()
                 if (!open) dismissKeyboard()
-            })
+            },
+            task = if (driveHost == null) null else ({
+                if (driveHost != null) {
+                    if (!expanded) openWith("", defaultContext = false)
+                    if (!showingDriveTask) showDriveSetup()
+                }
+            }))
     }
     private val poll = object : Runnable {
         override fun run() {

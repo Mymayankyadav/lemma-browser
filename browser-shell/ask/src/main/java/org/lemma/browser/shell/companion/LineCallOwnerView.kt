@@ -23,6 +23,7 @@ internal class LineCallOwnerView(
     private val wordsOnly: () -> Boolean,
     private val draftChanged: () -> Unit,
     private val modal: (Boolean) -> Unit,
+    private val task: (() -> Unit)?,
 ) : PageEvents.Listener, AutoCloseable {
     private val session = CompanionCallSession(::changed)
     private var requested = false
@@ -88,6 +89,19 @@ internal class LineCallOwnerView(
                 if (sheet === view) this@LineCallOwnerView.dismiss()
             }
 
+            override fun current(state: CompanionCallStatus) = here() && session.state === state && !session.pending
+
+            override fun refresh() {
+                if (!here()) return
+                dismiss()
+                session.close()
+                show(page)
+            }
+
+            override fun notice(label: Int) {
+                if (here()) browser.note(activity.getText(label))
+            }
+
             override fun choose(state: CompanionCallStatus, recipient: CompanionRecipient) {
                 if (here() && !activity.lineOffline() && session.choose(state, recipient)) render()
             }
@@ -139,7 +153,12 @@ internal class LineCallOwnerView(
                 }
                 if (!accepted) view.submission(false)
             }
-        })
+        }, session.options(), task?.let { selected -> {
+            if (here()) {
+                dismiss()
+                selected()
+            }
+        } })
         sheet = view
         view.setPaddingRelative(0, insetTop, insetEnd, insetBottom)
         clearWaiting()
@@ -154,6 +173,7 @@ internal class LineCallOwnerView(
         val here = sheet ?: return false
         sheet = null
         codePending = false
+        here.close()
         parent.removeView(here)
         browser.importantForAccessibility = savedAccessibility
         modal(false)

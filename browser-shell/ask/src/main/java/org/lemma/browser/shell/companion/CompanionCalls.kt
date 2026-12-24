@@ -26,6 +26,7 @@ data class CompanionCallStatus(
     val joined: Assistant? = null,
     val selected: Boolean = false,
     val offers: List<CompanionRecipient> = emptyList(),
+    val configured: Boolean = false,
     val busy: Boolean = false,
     val limited: Boolean = false,
     val workPaused: Boolean = false,
@@ -39,6 +40,17 @@ data class CompanionCallStatus(
     }
 }
 
+enum class CompanionDestination { CLAUDE, CHATGPT, CODEX, ROUTINES, SESSION }
+enum class CompanionOpenResult { OPENED, COPIED, FAILED }
+enum class CompanionSetupResult { NEED_URL, NEED_TOKEN, CONFIGURED, REMOVED, FAILED }
+
+/** Only native code reads the explicit setup paste. The sheet sees the outcome and no credential. */
+interface CompanionCallOptions : AutoCloseable {
+    fun open(destination: CompanionDestination, words: String = ""): CompanionOpenResult
+    fun paste(done: (CompanionSetupResult) -> Unit)
+    fun remove(done: (CompanionSetupResult) -> Unit)
+}
+
 /** Personal only. The host checks the current owner, login, device and document on every operation.
  * Observing cannot issue a code, launch another app, join a listener, or start a cloud session. */
 interface CompanionCalls {
@@ -47,6 +59,7 @@ interface CompanionCalls {
     fun cancel(tab: String, group: String, id: UUID): Boolean
     fun send(tab: String, group: String, words: String, done: (Boolean) -> Unit)
     fun useCode()
+    fun options(tab: String, group: String): CompanionCallOptions? = null
 }
 
 /** The call can follow the owner to a fresh Personal page. Individual taps never follow it. */
@@ -82,6 +95,11 @@ internal class CompanionCallSession(private val changed: () -> Unit) : AutoClose
             }
         }
         if (seat === value) value.observation = observation else observation.close()
+    }
+
+    fun options(): CompanionCallOptions? {
+        val value = seat?.takeIf(::live) ?: return null
+        return value.host.options(value.page.id, value.page.group)
     }
 
     fun choose(offered: CompanionCallStatus, recipient: CompanionRecipient): Boolean {
@@ -143,3 +161,5 @@ internal val CompanionCallStatus.canChoose get() = phase in setOf(
     CompanionCallPhase.OFTEN, CompanionCallPhase.SETUP, CompanionCallPhase.REPLACE,
 )
 internal val CompanionCallStatus.canUseCode get() = canChoose || phase == CompanionCallPhase.UNAVAILABLE
+internal val CompanionCallStatus.canConfigure get() = canChoose && !limited &&
+    (phase == CompanionCallPhase.REPLACE || !configured && offers.none { it.cloud })
