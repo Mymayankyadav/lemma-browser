@@ -26,6 +26,46 @@ class ReadingRunTest {
             AutoCloseable { check(--open == 0) }
         }, {}) { rows, waited -> result = rows; timeout = waited; stopped = rows == null }
 
+    @Test fun initialGeckoBlankDoesNotStartOrFinishTheSelectedPage() {
+        val target = pages.first().address
+        val progress = ReadingProgress(target) { it == target }
+        assertTrue(progress.start("about:blank"))
+        assertTrue(progress.stop(true))
+        assertFalse(progress.started)
+        assertFalse(progress.loaded)
+        assertEquals(target, progress.address)
+        assertTrue(progress.start(target))
+        assertTrue(progress.started)
+        assertFalse(progress.loaded)
+        assertTrue(progress.stop(true))
+        assertTrue(progress.loaded)
+        assertFalse(progress.start(target))
+    }
+
+    @Test fun onlyTheFirstBlankIsIgnoredAndRealLoadsStillNeedPermissionAndSuccess() {
+        val target = pages.first().address
+        fun fresh() = ReadingProgress(target) { same && it == target }
+        val duplicate = fresh()
+        assertTrue(duplicate.start("about:blank"))
+        assertTrue(duplicate.stop(true))
+        assertFalse(duplicate.start("about:blank"))
+        assertFalse(fresh().start("about:blank#other"))
+        assertFalse(fresh().start(pages.last().address))
+        val direct = fresh()
+        assertTrue(direct.start(target))
+        assertFalse(direct.start("about:blank"))
+        val failed = fresh()
+        assertTrue(failed.start(target))
+        assertFalse(failed.stop(false))
+        assertFalse(failed.loaded)
+        val stale = fresh()
+        assertTrue(stale.start(target))
+        same = false
+        assertFalse(stale.stop(true))
+        assertFalse(stale.loaded)
+        assertFalse(fresh().start("about:blank"))
+    }
+
     @Test fun nothingIsReadBeforeStart() {
         val reader = run()
         repeat(3) { reader.tick() }

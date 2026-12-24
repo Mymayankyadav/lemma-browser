@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.SystemClock
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -139,7 +140,9 @@ class B69GroupReadingTest : GuardedBrowserFixtureTest() {
 
     private class Pages : AutoCloseable {
         private val socket = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
-        val addresses = (1..4).map { "http://127.0.0.1:${socket.localPort}/page/$it" }
+        // Cookies ignore ports. Share the marker across all four pages in this run only.
+        private val path = "/b69-reading-${UUID.randomUUID()}/"
+        val addresses = (1..4).map { "http://127.0.0.1:${socket.localPort}$path$it" }
         val ready = CompletableFuture<Unit>()
         val looked = CompletableFuture<Unit>()
         val visits = CopyOnWriteArrayList<Int>()
@@ -153,7 +156,7 @@ class B69GroupReadingTest : GuardedBrowserFixtureTest() {
                             connection.soTimeout = 2_000
                             val input = connection.getInputStream().bufferedReader(Charsets.US_ASCII)
                             val headers = generateSequence(input::readLine).take(64).takeWhile(String::isNotEmpty).toList()
-                            val page = headers.firstOrNull()?.substringBefore(" HTTP/")?.removePrefix("GET /page/")
+                            val page = headers.firstOrNull()?.substringBefore(" HTTP/")?.removePrefix("GET $path")
                                 ?.toIntOrNull()?.takeIf { it in 1..4 } ?: return@use
                             visits.add(page)
                             if (headers.any { it.startsWith("Cookie:", true) && "reading-test=" in it }) cookies.add(page)
@@ -162,7 +165,7 @@ class B69GroupReadingTest : GuardedBrowserFixtureTest() {
                                 "<p>Apply by ${10 + page} January 2037.</p>" +
                                 "<p>Meet the tutors and visit the library on the open day.</p></article></main>"
                             val response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n" +
-                                "Set-Cookie: reading-test=$page; Path=/\r\nConnection: close\r\nContent-Length: ${body.length}\r\n\r\n"
+                                "Set-Cookie: reading-test=$page; Path=$path\r\nConnection: close\r\nContent-Length: ${body.length}\r\n\r\n"
                             connection.getOutputStream().write((response + body).toByteArray())
                             if (page == 4) ready.complete(Unit)
                             if (page == 3 && visits.count { it == 3 } == 2) looked.complete(Unit)
