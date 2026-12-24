@@ -1418,7 +1418,7 @@ class DriveChrome(
         val log = activity ?: return
         if (!surfaceOptions.line || state.mode != DriveMode.DRIVING || !isAttachedToWindow ||
             paymentPrompt != null || sessionEnd <= scheduler.nowMillis() || index in taskPictures ||
-            taskPictures.size >= 60 || masked.isRecycled || masked.width <= 0 || masked.height <= 0) return
+            masked.isRecycled || masked.width <= 0 || masked.height <= 0) return
         // A small independent RGB copy, never the runner's mutable pixels or its JPEG.
         val scale = minOf(1f, 288f / maxOf(masked.width, masked.height))
         val thumb = Bitmap.createBitmap(maxOf(1, (masked.width * scale).roundToInt()),

@@ -253,7 +253,7 @@ internal fun DriveChrome.createStoppedDrivePage(
         setPadding(dp(12), dp(4), dp(12), dp(4))
         steps.forEachIndexed { index, step ->
             if (index != 0) addView(divider(), LinearLayout.LayoutParams(match, dp(1)))
-            addView(detailRow(step.description, step.detail, fallback = "Applied").apply { minimumHeight = dp(48) })
+            addView(detailRow(if (lineQuestions) step.description else step.label, step.detail, fallback = "Applied").apply { minimumHeight = dp(48) })
             stepPicture(step)?.let { addView(it) }
         }
     }, detailPageRow())
