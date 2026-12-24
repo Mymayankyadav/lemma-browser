@@ -68,4 +68,20 @@ class CompanionHost @JvmOverloads constructor(
     val privateRelay: PrivateCompanionRelay? = null,
     /** Look up the authenticated Personal owner channel after the transport has mounted. */
     val calls: (() -> CompanionCalls?)? = null,
+    /** Only an active Personal host can evaluate typing and commit its audit before the edit. */
+    val pen: GuidePenHost? = null,
+    /** A separate, live read decision for each named Personal page. */
+    val groupRead: ((ownerTab: String, tabs: List<CompanionTab>, done: (CompanionGroupReadPermit?) -> Unit) -> Unit)? = null,
 )
+
+/** No field contents, assistant words or page path enter the local audit. */
+interface GuidePenHost {
+    fun permits(tab: String, origin: String): Boolean
+    fun record(tab: String, origin: String, label: String, at: java.time.Instant): Boolean
+}
+
+
+/** Bound to this Send and its owner, login and selected document. It cannot authorize a later question. */
+interface CompanionGroupReadPermit : AutoCloseable {
+    fun current(): Boolean
+}

@@ -584,6 +584,7 @@ class ManualTabView private constructor(
     private var menuSheet: BrowserMenuSheet? = null
     private var selectionToolbar: HorizontalScrollView? = null
     private var activeSelection: Selection? = null
+    internal fun selectedWordsBounds() = activeSelection?.screenRect?.let { android.graphics.RectF(it) }
     private var bookmarkEdit: AlertDialog? = null
     private var bookmarkSnackbar: View? = null
     private val privateMenuImages = mutableSetOf<File>()
@@ -2063,9 +2064,26 @@ class ManualTabView private constructor(
     private fun canAskPrivateContext(context: MenuContext): Boolean {
         val page = attached ?: return false
         val tab = currentPrivateCompanionTab() ?: return false
+        if (context.target == MenuTarget.LINK && (!chromePreferences.lineLook ||
+                privateLinkWords(context.linkText, context.linkUrl) == null)) return false
         return context.isPrivate && page.hasWebDocument && context.url == page.actionAddress &&
             privateCompanionBinding.current?.let { it.ready && it.tab == tab } == true &&
             privateCapture?.isReady == true
+    }
+
+    /** Page authority stays on the phone. Never pass the private source page, title or context to the relay. */
+    private fun askPrivateLink(context: MenuContext) {
+        val page = attached ?: return
+        val stamp = PageStamp(page)
+        val tab = currentPrivateCompanionTab() ?: return
+        val bridge = privateCompanionBinding.current?.takeIf { it.ready && it.tab == tab } ?: return
+        val words = privateLinkWords(context.linkText, context.linkUrl) ?: return
+        val uri = webUri(page.actionAddress ?: return) ?: return
+        val origin = java.net.URI(uri.scheme, null, uri.host, uri.port, null, null, null).toASCIIString()
+        val panel = showPrivateCompanion() ?: return
+        if (!bridge.authorizePage(tab, origin) || !stamp.isCurrent() || !canAskPrivateContext(context) ||
+            privateCompanionBinding.current !== bridge ||
+            !bridge.send(tab, PrivateCompanionEventKind.MESSAGE, words)) panel.unavailable()
     }
 
     private fun stagePrivateContext(kind: PrivateCompanionEventKind, quote: String?) {
@@ -2818,9 +2836,12 @@ class ManualTabView private constructor(
     private fun registerMenuActions() {
         registerLineServices()
         if (privateMode) {
+            menuHost.privateLine = { chromePreferences.lineLook }
             menuHost.privateCompanionCanAsk = ::canAskPrivateContext
             menuHost.privateCompanionAsk = { request ->
-                if (canAskPrivateContext(request.context)) {
+                if (request.context.target == MenuTarget.LINK) {
+                    if (canAskPrivateContext(request.context)) askPrivateLink(request.context)
+                } else if (canAskPrivateContext(request.context)) {
                     val selection = request.context.target == MenuTarget.SELECTION
                     stagePrivateContext(if (selection) PrivateCompanionEventKind.SELECTION else PrivateCompanionEventKind.ASK_PAGE,
                         if (selection) request.context.quote else null)
@@ -3262,7 +3283,9 @@ class ManualTabView private constructor(
                     // here races that read and silently discards the transient attachment.
                     // Remove the action bar, but leave Gecko's selection until the read settles.
                     val awaitingPrivateCapture = privateMode && action.id == MenuIds.SelectionAsk
-                    removeSelectionToolbar(clear = !awaitingPrivateCapture)
+                    val besideWords = !privateMode && chromePreferences.lineLook && action.id in
+                        setOf(MenuIds.SelectionAsk, MenuIds.SelectionExplain, MenuIds.SelectionDefine)
+                    removeSelectionToolbar(clear = !awaitingPrivateCapture && !besideWords)
                 }
             }
         }

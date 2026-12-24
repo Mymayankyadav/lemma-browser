@@ -188,6 +188,18 @@ class LineSheet @JvmOverloads constructor(
         }
     }
 
+    /** Bound the entire answer, including its heading. Only the inner conversation scrolls. */
+    fun besideWords(screenTop: Int, height: Int) {
+        if (viewportHeight == null || alongside) return
+        val origin = IntArray(2).also(backdrop::getLocationOnScreen)
+        val margins = sheet.layoutParams as FrameLayout.LayoutParams
+        margins.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        margins.topMargin = screenTop - origin[1] - backdrop.paddingTop
+        margins.height = height
+        sheet.layoutParams = margins
+        scrim.visibility = View.INVISIBLE
+    }
+
     fun viewport(height: Int) {
         if (viewportHeight == null) return
         val params = content.layoutParams

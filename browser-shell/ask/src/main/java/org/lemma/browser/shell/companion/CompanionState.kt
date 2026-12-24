@@ -237,7 +237,7 @@ data class CompanionSay @JvmOverloads constructor(
 /** Display and replay protection only. A cancelled question has no choices or reply authority. */
 internal data class CancelledAsk(val id: String, val question: String)
 
-internal data class CompanionMessage(
+internal data class CompanionMessage @JvmOverloads constructor(
     val question: String? = null,
     val answer: CompanionSay? = null,
     val page: CompanionTab? = null,
@@ -249,6 +249,7 @@ internal data class CompanionMessage(
     val drawingPreview: ByteArray? = null,
     val attachmentLabels: Map<CompanionChip, String> = emptyMap(),
     val cancelledAsk: CancelledAsk? = null,
+    val numbered: Boolean = false,
 )
 
 internal data class CompanionAnswerRoute(
@@ -256,6 +257,7 @@ internal data class CompanionAnswerRoute(
     val page: CompanionTab,
     val sources: Map<String, CompanionTab>,
     val tabs: List<CompanionTab> = emptyList(),
+    val numbered: Boolean = false,
 ) {
     fun from(drafts: List<CaptureDraft>): CompanionAnswerRoute {
         val additions = drafts.flatMap { draft -> draft.elementIds.map { it to draft.page } }
@@ -331,7 +333,7 @@ internal class CompanionThread {
         // A relay replay must not create a second card or bind an old question to a new attachment.
         if (ask != null && seenAsk(ask.id)) return
         messages.add(CompanionMessage(answer = answer, page = route.page, referenceSources = route.sources,
-            pinPage = pinPage, linkTabs = route.tabs, askAttachment = askAttachment))
+            pinPage = pinPage, linkTabs = route.tabs, askAttachment = askAttachment, numbered = route.numbered))
     }
 
     private fun seenAsk(id: String) = messages.any { it.answer?.ask?.id == id || it.cancelledAsk?.id == id }
