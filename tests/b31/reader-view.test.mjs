@@ -421,3 +421,53 @@ test('print article returns no main text for an ordinary page and refuses stale 
   page.send();
   assert.deepEqual(page.replies, [{type: 'printArticle', id: 'page1', url: page.location.href, reading: null}]);
 });
+
+test('the visible file field supplies a single numeric limit, never user input or text', () => {
+  const path = 'browser-shell/pagetools/reader/source-port.js';
+  const url = 'https://river.example/documents';
+  let receive, count = 1, answer;
+  const native = {
+    onMessage: {addListener(listener) { receive = listener; }},
+    postMessage(message) { answer = JSON.parse(JSON.stringify(message)); },
+  };
+  const text = {nodeType: 3, nodeValue: 'PDF up to 5 MB'};
+  const input = {
+    nodeType: 1, localName: 'input', type: 'file', isConnected: true,
+    matches() { return true; }, get value() { assert.fail('value'); }, get files() { assert.fail('files'); },
+  };
+  const form = input.form = {
+    matches() { return false; }, closest() { return form; }, contains(node) { return node === input; },
+    querySelectorAll() { return new Array(count); },
+    childNodes: [input, text, {nodeType: 1, matches() { return true; }, get childNodes() { assert.fail('field text'); }}],
+  };
+  const document = {activeElement: input};
+  const window = {getComputedStyle() { return {display: 'block', visibility: 'visible'}; }};
+  window.top = window;
+  const port = vm.runInNewContext(readFileSync(path, 'utf8') + '\nreaderSourcePort(native)',
+    {document, window, native, location: {href: url}}, {filename: path});
+  port.onMessage.addListener(() => assert.fail('unexpected fallback'));
+  function ask() {
+    answer = undefined;
+    receive({action: 'fileLimit', id: 'size', url});
+    return answer;
+  }
+  assert.deepEqual(ask(), {type: 'fileLimit', id: 'size', url, bytes: 5000000});
+  text.nodeValue = 'At most 512 KB';
+  assert.equal(ask().bytes, 512000);
+  text.nodeValue = 'PDF 1.5MB';
+  assert.equal(ask().bytes, 1500000);
+  for (const words of ['PDF', '2 GB', '2 MB, 3 MB', '0 MB', '-3 MB', '5,000 MB', '3 MBps']) {
+    text.nodeValue = words;
+    assert.equal(ask().bytes, null);
+  }
+  text.nodeValue = '5 MB';
+  count = 2;
+  assert.equal(ask().bytes, null);
+  input.form = null;
+  assert.equal(ask().bytes, null);
+  window.top = {};
+  assert.equal(ask(), undefined);
+  window.top = window;
+  document.hidden = true;
+  assert.equal(ask(), undefined);
+});

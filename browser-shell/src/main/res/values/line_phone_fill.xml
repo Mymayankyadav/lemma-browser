@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_filled_one">One box, filled by this phone</string>
+    <string name="line_filled_two">Two boxes, filled by this phone</string>
+    <string name="line_filled_three">Three boxes, filled by this phone</string>
+    <string name="line_filled_four">Four boxes, filled by this phone</string>
+    <string name="line_filled_many">%1$d boxes, filled by this phone</string>
+    <string name="line_filled_look">Look at the yellow ones. Nothing has been sent.</string>
+    <string name="line_filled_another">Another</string>
+    <string name="line_filled_clear">Clear them</string>
+    <string name="line_filled_good">Good</string>
+    <string name="line_filled_next">Show me the other boxes</string>
+    <string name="line_filled_no_cards">A card number never goes in this way.</string>
+</resources>

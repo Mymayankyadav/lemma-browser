@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_answer_tutor">Study it in the tutor</string>
+    <string name="line_copy_question">This video can’t be saved here: %1$s. Is there a copy that may be saved, from its maker or an archive?</string>
+    <string name="line_copy_protected">the video is protected</string>
+    <string name="line_copy_stream">the site streams it in pieces</string>
+    <string name="line_copy_policy">saving it is not allowed here</string>
+    <string name="line_copy_missing">there is no video file to save</string>
+    <string name="line_copy_detail">Lemma says why, and %1$s can look for a copy that may be.</string>
+</resources>

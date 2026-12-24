@@ -32,11 +32,14 @@ internal class ReaderSource(
     private var status: Status? = null
     private class PrintRequest(val id: String, val address: String, val reply: (PrintArticle?) -> Unit)
     private var print: PrintRequest? = null
+    private class Limit(val id: String, val address: String, val reply: (Long?) -> Unit)
+    private var limit: Limit? = null
     private class Hit(val id: String, val address: String, val reply: (Boolean) -> Unit)
     private var hit: Hit? = null
     private class PartReply(val id: String, val address: String, val receive: (JSONObject) -> Unit)
     private var part: PartReply? = null
     private var picture: PartReply? = null
+    private var fields: PartReply? = null
     val partPort: Any? get() = if (closed) null else matchingPort()
     val available get() = readable && matchingPort() != null
 
@@ -62,7 +65,12 @@ internal class ReaderSource(
                             override fun onPortMessage(message: Any, candidate: WebExtension.Port) {
                                 if (candidate !== matchingPort()) return
                                 val data = message as? JSONObject ?: return
-                                if (data.optString("type") == "picturePosition") {
+                                if (data.optString("type") == "phoneBoxes") {
+                                    val active = fields ?: return
+                                    if (privateMode || session.settings.usePrivateMode || active.id != data.opt("id") ||
+                                        active.address != currentUrl()) return
+                                    active.receive(data)
+                                } else if (data.optString("type") == "picturePosition") {
                                     val expected = picture ?: return
                                     if (privateMode || session.settings.usePrivateMode || expected.id != data.opt("id") ||
                                         expected.address != currentUrl()) return
@@ -78,6 +86,15 @@ internal class ReaderSource(
                                     if (expected.id != data.optString("id") || expected.address != currentUrl()) return
                                     hit = null
                                     expected.reply(data.opt("allowed") == true)
+                                } else if (data.optString("type") == "fileLimit") {
+                                    val request = limit ?: return
+                                    if (privateMode || session.settings.usePrivateMode || request.id != data.opt("id") ||
+                                        request.address != currentUrl() || request.address != data.opt("url")) return
+                                    limit = null
+                                    val size = data.opt("bytes") as? Number
+                                    request.reply(size?.toLong()?.takeIf {
+                                        it in 1..100_000_000_000_000L && it.toDouble() == size.toDouble()
+                                    })
                                 } else if (data.optString("type") == "printArticle") {
                                     val request = print ?: return
                                     if (privateMode || session.settings.usePrivateMode || request.id != data.opt("id") ||
@@ -109,6 +126,7 @@ internal class ReaderSource(
                                 drain.disconnecting(candidate)
                                 if (port === candidate) {
                                     port = null
+                                    fields = null
                                     picture = null
                                     part = null
                                     readable = false
@@ -173,6 +191,28 @@ internal class ReaderSource(
         return true
     }
 
+    fun fileLimit(reply: (Long?) -> Unit) {
+        val address = currentUrl()
+        val selected = matchingPort()
+        if (address == null || selected == null || closed || privateMode || session.settings.usePrivateMode) {
+            return reply(null)
+        }
+        val request = Limit(UUID.randomUUID().toString(), address, reply)
+        limit = request
+        fun withoutSize() {
+            if (limit === request) {
+                limit = null
+                reply(null)
+            }
+        }
+        try {
+            selected.postMessage(JSONObject().put("action", "fileLimit").put("id", request.id).put("url", address))
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ withoutSize() }, 350)
+        } catch (_: RuntimeException) {
+            withoutSize()
+        }
+    }
+
     /** A one-use reply to an explicit print request, scoped to this top-level document. */
     fun printArticle(address: String, reply: (PrintArticle?) -> Unit): AutoCloseable? {
         if (closed || privateMode || session.settings.usePrivateMode || address != currentUrl()) return null
@@ -211,7 +251,30 @@ internal class ReaderSource(
         selected.postMessage(JSONObject().put("action", "documentStatus").put("id", id).put("url", pending.address))
     }
 
+    fun watchPhoneFields(peer: Any, colour: String, receive: (JSONObject) -> Unit): Boolean {
+        if (privateMode || closed || session.settings.usePrivateMode) return false
+        val selected = matchingPort()?.takeIf { it === peer } ?: return false
+        val address = currentUrl() ?: return false
+        val active = PartReply(UUID.randomUUID().toString(), address, receive)
+        fields = active
+        selected.postMessage(JSONObject().put("action", "phoneFields").put("command", "observe")
+            .put("id", active.id).put("url", address).put("colour", colour))
+        return true
+    }
+
+    fun phoneAction(peer: Any, command: String, revision: Int) {
+        val active = fields ?: return
+        val selected = port?.takeIf { it === peer } ?: return
+        if (command == "retire") fields = null
+        else if (closed || privateMode || session.settings.usePrivateMode || currentUrl() != active.address ||
+            matchingPort() !== peer || command !in setOf("another", "next", "clear")) return
+        selected.postMessage(JSONObject().put("action", "phoneFields").put("command", command)
+            .put("id", active.id).put("url", active.address).put("revision", revision))
+    }
+
     fun reset() {
+        limit = null
+        fields = null
         picture = null
         part = null
         hit = null
