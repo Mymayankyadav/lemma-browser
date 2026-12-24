@@ -3588,7 +3588,7 @@ const lemmaPageMap = (() => {
     return { applied: node.value === replacement };
   }
 
-  return { guideMap, guideStep, guideDate, mediaInfo, mediaDownloadProof, read, review, validateRead, focusOwnerMessage, ownerOrder, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
+  return { mediaInfo, mediaDownloadProof, guideMap, guideStep, guideDate, read, review, validateRead, focusOwnerMessage, ownerOrder, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
     frameRoute, frameBoxes, frameContentBox, frameClip, embeddingFrames, routedFrame, registerPointTarget, publicationRoutes, publishSnapshot, retirePersonalReads, hasSnapshot, fileTargets, nestedRepeats,
     viewport, viewportRect, hiddenAncestry, roleOf, clickableRole, liveNames, unprovedNames, confirmedEditorName,
     companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
