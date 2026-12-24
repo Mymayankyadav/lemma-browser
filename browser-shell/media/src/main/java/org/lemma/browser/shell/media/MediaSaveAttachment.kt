@@ -182,15 +182,24 @@ class MediaSaveAttachment @JvmOverloads constructor(
         val gate = if (line) mediaWifiGate(activity, details, current, ::revalidate) else null
         admission?.close()
         admission = gate
+        fun failed() {
+            if (!current() || gate?.cancelled == true) return
+            if (gate?.waited == true) controller.failedWait(details.title) else unavailable()
+        }
         fun start(approved: Boolean) {
-            if (!approved || !current() || gate !== admission) return
+            if (!current() || gate !== admission) return
+            if (!approved) {
+                admission = null
+                failed()
+                return
+            }
             var request = -1L
             val transfer = MediaDownloadTransfer(activity, disk, details, offered, current, destination,
                 gate, { connection.send(document, it) }) { response ->
                 connection.forget(request)
                 if (admission === gate) admission = null
                 if (response != null) downloads.offer(response, details, current, ::revalidate)
-                else if (current()) unavailable()
+                else failed()
             }
             if (gate != null) parameters.put("wifiGate", true)
             request = connection.request(document, if (offered) "b36-site-download" else "b36-download", parameters,

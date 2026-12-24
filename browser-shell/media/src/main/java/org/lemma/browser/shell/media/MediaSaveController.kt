@@ -644,6 +644,13 @@ internal class MediaSaveController(private val activity: Activity, private val h
         return activity.getString(label)
     }
 
+    /** This is still a one-use site response. A generic retry would repeat the owner's request. */
+    fun failedWait(title: String) {
+        val row = LineRows.row(activity, title, activity.getString(R.string.library_failed))
+        val done = LineButtons.button(activity, activity.getText(android.R.string.ok)) { dismiss() }
+        showDialog(LineSheet(activity, activity.getText(R.string.browser_download_failed), row, footer = done))
+    }
+
     private fun showDialog(next: Dialog) {
         if (closed || activity.isFinishing || activity.isDestroyed) return
         dismiss()

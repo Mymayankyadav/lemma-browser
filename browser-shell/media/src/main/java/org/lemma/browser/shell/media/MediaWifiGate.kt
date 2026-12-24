@@ -29,17 +29,22 @@ internal class MediaWifiGate(
     private var sheet: Wait? = null
     private var checking = false
     private var closed = false
+    var waited = false
+        private set
+    var cancelled = false
+        private set
 
     fun admit(total: Long?, copied: Long, hold: () -> Boolean, ready: (Boolean) -> Unit) {
         if (closed || pending != null || !current()) return ready(false)
         if (!rule.needsWifi(total, copied) || network.unmetered()) return ready(true)
         if (!hold()) return ready(false)
+        waited = true
         val request = Pending(ready)
         pending = request
         sheet = prompt(total, {
             if (pending === request && sheet?.open == true && current() && rule.now()) changed()
         }, {
-            if (pending === request) close()
+            if (pending === request) { cancelled = true; close() }
         })
         network.observe(true)
         changed()
@@ -47,13 +52,14 @@ internal class MediaWifiGate(
 
     fun changed() {
         val answer = pending ?: return
-        if (!current() || sheet?.open != true) return close()
+        if (!current() || sheet?.open != true) { cancelled = true; return close() }
         if (checking || !available()) return
         checking = true
         revalidate { live ->
             if (pending !== answer) return@revalidate
             checking = false
-            if (!live || !current() || sheet?.open != true) close()
+            if (!current() || sheet?.open != true) { cancelled = true; close() }
+            else if (!live) close()
             else if (available()) finish(true)
         }
     }

@@ -73,6 +73,8 @@ class MediaWifiGateTest {
         second.waits.single().now()
         second.checks.single()(false)
         assertEquals(listOf(false), second.starts)
+        assertTrue(second.gate.waited)
+        assertFalse(second.gate.cancelled)
         assertFalse(second.watching)
     }
 
@@ -84,6 +86,7 @@ class MediaWifiGateTest {
         assertEquals(listOf(true, true), f.starts)
         assertEquals(null, f.waits.single().size)
         f.waits.single().cancel()
+        assertTrue(f.gate.cancelled)
         assertEquals(listOf(true, true, false), f.starts)
         assertFalse(f.watching)
     }
