@@ -64,6 +64,24 @@ internal object CompanionFiles {
     private fun photo(file: File, tab: CompanionTab, jpegOnly: Boolean = false): CaptureDraft =
         CaptureDraft(tab, CaptureKind.FILE, safeTitle = "Photo", jpeg = image(file, jpegOnly))
 
+    /** A local video contributes decoded stills or contact sheets only. Never open or cache its file. */
+    fun videoPicture(bytes: ByteArray): CompanionJpeg? {
+        if (!handoffJpegInput(bytes)) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outMimeType != "image/jpeg" || bounds.outWidth <= 0 || bounds.outHeight <= 0 ||
+            bounds.outWidth.toLong() * bounds.outHeight > 4_194_304L) return null
+        val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+                require(info.mimeType == "image/jpeg" && info.size.width == bounds.outWidth &&
+                    info.size.height == bounds.outHeight)
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setOnPartialImageListener { false }
+            }
+        } else BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        return try { encode(bitmap) } finally { bitmap.recycle() }
+    }
+
     // OS-L46 accepts up to 12 JPEG attachments per turn. Fit every PDF page into that slot budget.
     private fun pdf(file: File, tab: CompanionTab, slots: Int): List<CaptureDraft> {
         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->

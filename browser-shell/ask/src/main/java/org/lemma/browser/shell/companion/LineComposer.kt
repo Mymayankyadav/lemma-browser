@@ -23,6 +23,7 @@ internal class LineComposer(
     private var changing = false
     private val app = attachment.assistant
     private var answering = false
+    private var pictures = false
 
     init {
         orientation = VERTICAL
@@ -40,14 +41,20 @@ internal class LineComposer(
         bind(bar.editor.text.toString())
     }
 
+    fun reviewingPictures(value: Boolean) {
+        if (value == pictures) return
+        pictures = value
+        bind(bar.editor.text.toString())
+    }
+
     private fun bind(draft: String) {
         val hint = context.getString(if (answering) R.string.line_chat_answer else Signs.string.line_ask_app,
             app.displayName(context, true))
         bar.bind(LineBar.Model(
             mode = LineBar.Mode.BUBBLE, assistant = app, hint = hint,
-            assistantTap = choose, assistantHold = choose,
-            microphone = if (actions.voiceAvailable()) actions::voice else null,
-            attach = if (answering) null else actions::addContext,
+            assistantTap = choose.takeUnless { pictures }, assistantHold = choose.takeUnless { pictures },
+            microphone = if (!pictures && actions.voiceAvailable()) actions::voice else null,
+            attach = if (answering || pictures) null else actions::addContext,
             typed = { if (!changing) actions.draft(it) },
             submit = { sendTo(attachment) },
         ), draft)

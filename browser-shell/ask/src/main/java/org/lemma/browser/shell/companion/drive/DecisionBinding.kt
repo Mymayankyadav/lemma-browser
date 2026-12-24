@@ -48,6 +48,35 @@ object DecisionBinding {
         return revision.size == 1 && revision.single().request == request
     }
 
+    /** A replaced question may name only the verified next request in this live thread. */
+    internal fun replacement(prior: DecisionRequest, live: DriveTaskSnapshot?, now: Instant): DecisionRequest? {
+        if (live == null || prior.state != DecisionState.REPLACED || prior.task != live.task ||
+            prior.ref.value.isBlank() || prior.revision <= 0 || !digestPattern.matches(prior.digest) ||
+            prior.sessionRef.isNullOrBlank() || prior.sessionRef != live.sessionRef) return null
+        val events = live.events.filterIsInstance<DriveTaskEvent.Decision>()
+        fun bound(item: DriveTaskEvent.Decision): Boolean {
+            val scope = item.scope
+            return scope.task == prior.task && scope.tabRef == prior.tabRef &&
+                scope.profile == prior.profile && scope.sessionRef == prior.sessionRef &&
+                scope.transient == prior.transient && (scope.generation == null || scope.generation == live.generation) &&
+                prior.ref.value.isNotBlank() && digestPattern.matches(prior.digest) && scope.expiresAt?.let { it <= now } != true
+        }
+        val old = events.singleOrNull { it.request.ref == prior.ref && it.request.revision == prior.revision }
+            ?.takeIf { it.request == prior && bound(it) } ?: return null
+        val candidate = events.singleOrNull { item ->
+            val next = item.request
+            next.ref == prior.ref && next.revision > prior.revision &&
+                (prior.replacementRevision == null || prior.replacementRevision == next.revision) &&
+                next.tabRef == prior.tabRef && next.profile == prior.profile && next.task == prior.task &&
+                next.effect == prior.effect && next.digest != prior.digest &&
+                presentation(next, live, null, false, now) == DecisionPresentation.WAITING
+        } ?: return null
+        if (!bound(candidate) || candidate.scope.sequence == old.scope.sequence) return null
+        return candidate.request.takeUnless { next ->
+            live.events.filterIsInstance<DriveTaskEvent.Receipt>().any { it.ref == next.ref && it.revision == next.revision }
+        }
+    }
+
     fun presentation(request: DecisionRequest, snapshot: DriveTaskSnapshot?, receipt: DriveTaskEvent.Receipt?,
                      pressed: Boolean, now: Instant): DecisionPresentation {
         if (request.transient && (snapshot == null || request.sessionRef != snapshot.sessionRef ||

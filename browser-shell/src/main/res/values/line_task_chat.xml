@@ -6,4 +6,8 @@
     <string name="line_task_show">Show %1$s</string>
     <string name="line_task_ask">Ask %1$s</string>
     <string name="line_task_cancelled">Request cancelled. No file was sent. %1$s needs a new request to use this tab.</string>
+    <string name="line_task_review_version">Look at version %1$d</string>
+    <string name="line_task_compare_versions">Compare versions</string>
+    <string name="line_task_last_part">%1$d of %2$d parts complete. The last part is yours.</string>
+    <string name="line_task_open_form">Open the form</string>
 </resources>

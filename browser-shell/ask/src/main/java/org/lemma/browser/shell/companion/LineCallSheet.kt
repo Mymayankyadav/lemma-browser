@@ -118,9 +118,12 @@ internal class LineCallSheet(
 
     fun render(
         state: CompanionCallStatus?, draft: String, wordsOnly: Boolean, code: Boolean, pending: Boolean, offline: Boolean,
+        watchFiles: (() -> Unit)? = null,
     ) {
         bar = null
         column.removeAllViews()
+        if (watchFiles != null) add(LineButtons.button(context, context.getText(R.string.line_call_cancel),
+            LineButtons.Style.SECOND) { actions.dismiss() })
         if (setup && state != null && state.canConfigure && options != null && !pending) {
             showSetup(state, options)
             return
@@ -150,6 +153,12 @@ internal class LineCallSheet(
             offline -> detail(R.string.line_chat_offline)
             state.phase == CompanionCallPhase.LEFT || state.phase == CompanionCallPhase.NOBODY ->
                 detail(if (draft.isBlank()) R.string.line_who_detail else R.string.line_call_kept)
+            state.canSend && watchFiles != null -> {
+                detail(R.string.line_call_attached)
+                add(LineButtons.button(context, context.getText(R.string.line_video_watch)) {
+                    if (actions.current(state)) watchFiles()
+                }, 14)
+            }
             state.canSend && !wordsOnly -> detail(R.string.line_call_attached)
             state.canSend -> {
                 detail(R.string.line_call_words)
@@ -182,7 +191,7 @@ internal class LineCallSheet(
             val button = if (offer.cloud) R.string.line_call_wake else R.string.line_call_use
             rows.add(option(label, detail, button) { if (!configuring) actions.choose(state, offer) })
         }
-        if (options != null && state.canChoose) {
+        if (options != null && state.canChoose && watchFiles == null) {
             if (state.canConfigure) rows.add(option(context.getString(R.string.line_call_cloud),
                 R.string.line_call_once, R.string.line_call_set_up) {
                 if (actions.current(state) && !configuring) {
@@ -227,9 +236,9 @@ internal class LineCallSheet(
                 }
             })
         }
-        if (task != null && state.canChoose) rows.add(LineRows.row(context, context.getText(R.string.line_ask_task),
+        if (task != null && state.canChoose && watchFiles == null) rows.add(LineRows.row(context, context.getText(R.string.line_ask_task),
             icon = Signs.drawable.line_icon_book, onTap = { if (actions.current(state) && !configuring) task.invoke() }))
-        if (code && state.canUseCode) rows.add(option(context.getString(R.string.line_call_code),
+        if (code && state.canUseCode && watchFiles == null) rows.add(option(context.getString(R.string.line_call_code),
             R.string.line_call_code_detail, R.string.line_who_copy) { if (!configuring) actions.code(state) })
         if (rows.isNotEmpty()) add(LineRows.list(context, rows), 14)
     }

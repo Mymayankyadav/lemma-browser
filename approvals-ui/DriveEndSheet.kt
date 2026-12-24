@@ -51,7 +51,7 @@ object DriveEndSheet {
 
     @JvmOverloads
     fun finished(context: Context, files: List<DriveEndFile>, now: Long, openTaskChat: () -> Unit,
-                 personalTabs: List<DriveGroupRow>, task: String? = null): LinearLayout =
+                 personalTabs: List<DriveGroupRow>, task: String? = null, draft: (() -> Boolean)? = null): LinearLayout =
         LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             isSaveFromParentEnabled = false
@@ -76,6 +76,16 @@ object DriveEndSheet {
                 text = context.getString(R.string.b50_open_task_chat)
                 isAllCaps = false
                 setOnClickListener { openTaskChat() }
+            })
+            if (task != null && draft != null) addView(Button(context).apply {
+                text = context.getText(R.string.line_drive_routine)
+                isAllCaps = false
+                setOnClickListener {
+                    if (isEnabled) {
+                        isEnabled = false
+                        if (!draft()) text = context.getText(R.string.line_drive_routine_unavailable)
+                    }
+                }
             })
             if (task != null) lineStyle(this)
         }

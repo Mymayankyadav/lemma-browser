@@ -6,22 +6,30 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Rect
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
+import android.widget.EditText
 import android.widget.TextView
+import androidx.room.Room
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertTrue
+import org.lemma.browser.approvals.look.LineBar
 import org.lemma.browser.approvals.look.LineServices
 import org.lemma.browser.approvals.look.OtherDevice
 import org.lemma.browser.approvals.look.TutorNote
 import org.lemma.browser.approvals.look.Undo
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.history.HistoryDatabase
 import org.lemma.browser.shell.history.HistoryEntry
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.history.ReadingListEntry
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.mozilla.geckoview.GeckoView
+import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.UUID
@@ -177,6 +185,128 @@ internal object B69ReadingSelectionFixture {
         }
     }
 
+    private fun documentsOnScreen(
+        test: Instrumentation, documents: Documents, check: (ManualTabView, Documents) -> Unit,
+    ) = documents.use { docs ->
+        val context = test.targetContext
+        val store = HistoryStore.personal(context)
+        val chrome = context.getSharedPreferences(BrowserChromePreferences.FILE_NAME, Context.MODE_PRIVATE)
+        val keys = listOf(BrowserChromePreferences.KEY_LINE_LOOK, BrowserChromePreferences.KEY_V12_LOOK)
+        val before = keys.associateWith { chrome.all[it] as? Boolean }
+        var activity: LinePartsActivity? = null
+        var shell: ManualTabView? = null
+        try {
+            chrome.edit().apply { keys.forEach { putBoolean(it, true) } }.apply()
+            val owner = test.startActivitySync(Intent(context, LinePartsActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as LinePartsActivity
+            activity = owner
+            val view = ui(test) {
+                ManualTabView.personal(owner, "about:blank").also { shell = it; owner.setContentView(it) }
+            }
+            waitFor("Personal window focus") { ui(test) { view.hasWindowFocus() && view.canReceivePersonalTab() } }
+            check(view, docs)
+        } finally {
+            try { ui(test) { shell?.close(); activity?.finish() } } finally {
+                chrome.edit().apply {
+                    for ((key, value) in before) if (value == null) remove(key) else putBoolean(key, value)
+                }.apply()
+                val visits = await<List<HistoryEntry>> { store.historyEntries(docs.token, it) }
+                    .filter { it.address in docs.addresses }.map { it.id }
+                if (visits.isNotEmpty()) await<List<HistoryEntry>> { store.deleteVisits(visits, it) }
+            }
+        }
+    }
+
+    private fun gecko(view: View): GeckoView? {
+        if (!isVisible(view)) return null
+        if (view is GeckoView) return view
+        if (view is ViewGroup) for (i in 0 until view.childCount) gecko(view.getChildAt(i))?.let { return it }
+        return null
+    }
+
+    fun missing(test: Instrumentation) {
+        val explanation = "<p>We moved the old school catalogue into the new library. " +
+            "You can still find every subject in the department index, or ask our librarian for help.</p>"
+        documentsOnScreen(test, Documents(content = listOf(explanation, "<p>Gone</p>"), missing = setOf(0, 1))) { view, docs ->
+            val missing = test.targetContext.getString(R.string.line_missing)
+            val front = test.targetContext.getString(R.string.line_missing_front)
+            assertTrue(ui(test) { view.openPersonalAddress(docs.addresses.first()) })
+            waitFor("site explanation with a 404 notice") { ui(test) {
+                view.page?.title == docs.titles.first() && label(missing) != null && gecko(view) != null
+            } }
+            assertTrue(ui(test) { label(front, visible = false) == null })
+            assertTrue(ui(test) { view.openPersonalAddress(docs.addresses[1]) })
+            waitFor("short 404 replacement with front page action") { ui(test) {
+                label(missing) != null && button(front) != null
+            } }
+            assertTrue(ui(test) { label(test.targetContext.getString(R.string.line_missing_copy), visible = false) == null })
+        }
+    }
+
+    fun progress(test: Instrumentation) {
+        val token = "riverstone"
+        val paragraphs = (1..14).joinToString("") {
+            "<p>On day $it, the $token expedition measured the depth and speed of the river. " +
+                "Students compared the new measurements with the charts at the field station.</p>"
+        }
+        val article = "<main><article>$paragraphs</article></main><form><p>$token</p></form>" +
+            "<script>addEventListener('scroll', () => document.title += ' scrolled', {once:true})</script>"
+        val short = "<article>" + (1..3).joinToString("") {
+            "<p>Marigold researchers investigated rainfall throughout neighbouring valleys during September. " +
+                "Their observations from station $it describe temperature variations, unusually abundant vegetation, " +
+                "and seasonal differences between neighbouring communities.</p>"
+        } + "</article>"
+        documentsOnScreen(test, Documents(content = listOf(article, short))) { view, docs ->
+            val context = test.targetContext
+            val path = File(context.noBackupFilesDir, "lemma-browsing.db").absolutePath
+            val db = Room.databaseBuilder(context, HistoryDatabase::class.java, path).build()
+            try {
+                val tray = ui(test) { B69ReadingTray(view) }
+                val address = docs.addresses.first()
+                assertTrue(ui(test) { view.openPersonalAddress(address) })
+                waitFor("fourteen article hits, excluding the form") { ui(test) { tray.mentions(token) == 14 } }
+                val bounds = ui(test) { Rect().also { assertTrue(checkNotNull(gecko(view)).getGlobalVisibleRect(it)) } }
+                val down = SystemClock.uptimeMillis()
+                for (i in 0..12) {
+                    val action = when (i) { 0 -> MotionEvent.ACTION_DOWN; 12 -> MotionEvent.ACTION_UP; else -> MotionEvent.ACTION_MOVE }
+                    val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, bounds.exactCenterX(),
+                        bounds.top + bounds.height() * (.75f - i / 24f), 0)
+                    event.source = InputDevice.SOURCE_TOUCHSCREEN
+                    try { test.sendPointerSync(event) } finally { event.recycle() }
+                    SystemClock.sleep(20)
+                }
+                waitFor("article scrolling") { ui(test) { view.page?.title == docs.titles.first() + " scrolled" } }
+                assertTrue(ui(test) { view.openPersonalAddress(docs.addresses[1]) })
+                waitFor("short article") { ui(test) { tray.mentions("marigold") == 3 } }
+                waitFor("persisted article distance") {
+                    db.history().readingPosition(address)?.let { it.words >= 150 && it.scrolled == true && it.percent > 0 } == true
+                }
+                assertTrue(ui(test) { view.openPersonalAddress(docs.addresses.last()) })
+                waitFor("short article record") {
+                    db.history().readingPosition(docs.addresses[1])?.words?.let { it in 1..149 } == true
+                }
+                ui(test) { view.openTabSwitcher() }
+                waitFor("page list editor") { ui(test) { view.findViewById<EditText>(R.id.tab_switcher_search_input) != null } }
+                ui(test) {
+                    val editor = checkNotNull(view.findViewById<EditText>(R.id.tab_switcher_search_input))
+                    (editor.parent as LineBar).openEditor()
+                    editor.setText(token)
+                }
+                waitFor("fourteen matches on the original page") { ui(test) {
+                    label(context.getString(R.string.line_tray_hits, token, 14), visible = false) != null
+                } }
+                db.openHelper.readableDatabase.query("SELECT * FROM reading_progress WHERE address = ?", arrayOf(address)).use { row ->
+                    assertTrue(row.moveToFirst())
+                    for (column in 0 until row.columnCount) {
+                        assertTrue(row.getString(column)?.contains(token, ignoreCase = true) != true)
+                    }
+                }
+            } finally {
+                db.close()
+            }
+        }
+    }
+
     private fun openMenu(activity: MainActivity, instrumentation: Instrumentation) {
         fun menu() = activity.findViewById<View>(R.id.browser_menu)
             ?.takeIf { it.hasWindowFocus() && isVisible(it) && it.isEnabled }
@@ -296,7 +426,9 @@ internal object B69ReadingSelectionFixture {
         return checkNotNull(result.poll(10, TimeUnit.SECONDS)) { "Reading fixture callback missing" }.getOrThrow()
     }
 
-    private class Documents(query: String = "") : AutoCloseable {
+    private class Documents(
+        query: String = "", private val content: List<String> = emptyList(), private val missing: Set<Int> = emptySet(),
+    ) : AutoCloseable {
         val token = UUID.randomUUID().toString()
         val titles = (1..3).map { "B69 reading ${token.take(8)} page $it" }
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
@@ -312,9 +444,10 @@ internal object B69ReadingSelectionFixture {
                     while (!input.readLine().isNullOrEmpty()) { }
                     val index = (1..3).indexOfFirst { path == "/$token/$it$query" }
                     val html = if (index < 0) "" else "<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>" +
-                        "<title>${titles[index]}</title><h1>${titles[index]}</h1><p>A synthetic reading selection.</p>"
+                        "<title>${titles[index]}</title><h1>${titles[index]}</h1>" +
+                        (content.getOrNull(index) ?: "<p>A synthetic reading selection.</p>")
                     val body = html.toByteArray(Charsets.UTF_8)
-                    val status = if (index < 0) "404 Not Found" else "200 OK"
+                    val status = if (index < 0 || index in missing) "404 Not Found" else "200 OK"
                     val header = "HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n" +
                         "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
                     socket.getOutputStream().apply { write(header.toByteArray(Charsets.UTF_8)); write(body); flush() }

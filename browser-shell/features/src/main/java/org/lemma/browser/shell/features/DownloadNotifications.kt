@@ -15,7 +15,7 @@ import android.net.Uri
 import android.os.Build
 import org.lemma.browser.shell.R
 
-internal enum class DownloadCommand { PAUSE, RESUME, CANCEL }
+internal enum class DownloadCommand { PAUSE, RESUME, CANCEL, NOW }
 
 internal class DownloadNotifications(private val context: Context) {
     private val manager get() = context.getSystemService(NotificationManager::class.java)
@@ -23,7 +23,8 @@ internal class DownloadNotifications(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun update(record: DownloadRecord) {
         val playing = record.state == DownloadState.DOWNLOADING
-        if (!playing && record.state != DownloadState.PAUSED) return remove(record.id)
+        val waiting = record.state == DownloadState.WAITING_WIFI
+        if (!playing && !waiting && record.state != DownloadState.PAUSED) return remove(record.id)
         if (!manager.areNotificationsEnabled() || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 context.checkSelfPermission(POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)) return
         manager.createNotificationChannel(NotificationChannel(CHANNEL,
@@ -32,14 +33,17 @@ internal class DownloadNotifications(private val context: Context) {
         val determinate = size != null && size > 0
         val progress = if (determinate) (record.bytesDownloaded * 100.0 / checkNotNull(size)).toInt().coerceIn(0, 100) else 0
         val status = when {
-            !playing -> R.string.browser_download_paused
-            record.restarted -> R.string.browser_download_restarted
-            else -> R.string.browser_download_running
+            waiting && size != null -> context.getString(R.string.line_download_waits_wifi_size,
+                android.text.format.Formatter.formatShortFileSize(context, size))
+            waiting -> context.getString(R.string.line_download_waits_wifi)
+            !playing -> context.getString(R.string.browser_download_paused)
+            record.restarted -> context.getString(R.string.browser_download_restarted)
+            else -> context.getString(R.string.browser_download_running)
         }
         val notification = Notification.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(record.name)
-            .setContentText(context.getString(status))
+            .setContentText(status)
             .setCategory(Notification.CATEGORY_PROGRESS)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setOnlyAlertOnce(true)
@@ -47,7 +51,8 @@ internal class DownloadNotifications(private val context: Context) {
             .setOngoing(true)
             .setProgress(100, progress, playing && !determinate)
             .apply {
-                if (!playing || record.canPause) {
+                if (waiting) addAction(action(record.id, DownloadCommand.NOW))
+                else if (!playing || record.canPause) {
                     addAction(action(record.id, if (playing) DownloadCommand.PAUSE else DownloadCommand.RESUME))
                 }
             }
@@ -73,6 +78,7 @@ internal class DownloadNotifications(private val context: Context) {
         val (label, icon) = when (command) {
             DownloadCommand.PAUSE -> R.string.browser_pause to android.R.drawable.ic_media_pause
             DownloadCommand.RESUME -> R.string.browser_download_resume to android.R.drawable.ic_media_play
+            DownloadCommand.NOW -> R.string.line_download_now to android.R.drawable.ic_media_play
             DownloadCommand.CANCEL -> android.R.string.cancel to android.R.drawable.ic_menu_close_clear_cancel
         }
         val intent = Intent(context, BrowserSystemActivity::class.java)

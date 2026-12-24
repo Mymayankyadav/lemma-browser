@@ -17,7 +17,7 @@ import org.lemma.browser.shell.companion.driveTaskHeader
 import java.time.Instant
 
 /** Task content is independent of the currently selected Personal browser page. */
-internal class DriveTaskPane(context: Context, binding: DriveTaskCompanionHost, available: () -> Boolean,
+internal class DriveTaskPane(context: Context, private val binding: DriveTaskCompanionHost, private val available: () -> Boolean,
                              private val close: () -> Unit,
                              private val stop: (DriveTaskRef) -> Unit) : LinearLayout(context) {
     private val modern = BrowserChromePreferences(context).lineLook
@@ -43,7 +43,43 @@ internal class DriveTaskPane(context: Context, binding: DriveTaskCompanionHost, 
             if (modern) addView(thread.composer)
         })
     }
+    private var readerPages = emptyList<ReaderChoices>()
+    private val pending = mutableMapOf<ReaderChoices, Any>()
+
+    private fun choices(snapshot: DriveTaskSnapshot, now: Instant): List<ReaderChoices> {
+        if (!modern || binding.setReader == null || !binding.enabled) return emptyList()
+        val grants = binding.fileReaders?.invoke(snapshot) ?: return emptyList()
+        return snapshot.files.mapNotNull { ReaderChoices.current(snapshot, it, grants, now) }
+    }
+
+    private fun changeReader(row: ReaderChoices, person: DriveParticipant, requested: Boolean, failed: () -> Unit) {
+        val write = binding.setReader ?: return failed()
+        val live = binding.snapshot()
+        if (!available() || !hasWindowFocus() || !isAttachedToWindow || live == null ||
+            !row.canChange(person, requested) || row !in choices(live, Instant.now()) || row in pending) {
+            failed()
+            return
+        }
+        val token = Any()
+        pending[row] = token
+        write(row.task, row.file, person.ref, requested) { result ->
+            post {
+                if (!pending.remove(row, token) || !available() || !isAttachedToWindow) return@post
+                val updated = binding.snapshot() ?: return@post failed()
+                if (updated.task != row.task || updated.sessionRef != row.session || updated.generation != row.generation) {
+                    return@post failed()
+                }
+                val now = Instant.now()
+                val after = choices(updated, now).singleOrNull { it.file == row.file && it.tab == row.tab }
+                if (result != DecisionOutcome.ACCEPTED || after == null ||
+                    (person.ref in after.allowed) != requested) failed()
+                render(updated, now)
+            }
+        }
+    }
+
     private var minute: Long? = null
+    private var showingSources = false
     private var liveFiles: List<StagedFile> = emptyList()
     init {
         orientation = VERTICAL
@@ -94,10 +130,22 @@ internal class DriveTaskPane(context: Context, binding: DriveTaskCompanionHost, 
                 else driveTaskHeader(context, snapshot.title, snapshot.state, snapshot.taskAction(stop)))
         }
         val metadata = snapshot.copy(files = files, events = emptyList(), participants = emptyList(), liveTabs = emptyList())
-        if (old != metadata || minute != bucket || liveFiles != files) {
+        val choices = choices(snapshot, now)
+        val sources = modern && binding.enabled && binding.sourceList != null &&
+            snapshot.liveTabs.lastOrNull()?.profile != org.lemma.browser.shell.profiles.TabProfileKind.PRIVATE
+        if (old != metadata || minute != bucket || liveFiles != files || readerPages != choices || showingSources != sources) {
             contents.removeAllViews()
             snapshot.reports.forEach { contents.addView(ResearchReportCard.view(context, it)) }
             contents.addView(TaskFilesList.view(context, files, now))
+            showingSources = sources
+            if (sources) contents.addView(LineButtons.button(context, context.getText(R.string.line_task_files_sources),
+                LineButtons.Style.SECOND, thread::sources))
+            readerPages = choices
+            choices.forEach { row ->
+                contents.addView(TaskFilesList.readers(context, row, snapshot.assistant) { person, requested, failed ->
+                    changeReader(row, person, requested, failed)
+                })
+            }
         }
         previous = metadata
         workflow?.refresh()
@@ -108,6 +156,9 @@ internal class DriveTaskPane(context: Context, binding: DriveTaskCompanionHost, 
 
     fun clear(retire: Boolean = true) {
         previous = null
+        showingSources = false
+        readerPages = emptyList()
+        pending.clear()
         minute = null
         liveFiles = emptyList()
         header.removeAllViews()

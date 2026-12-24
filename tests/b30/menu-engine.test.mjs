@@ -237,6 +237,8 @@ function engine(type = 'video', fields = {}, hasContext = true, contentSandbox) 
   };
   document.querySelectorAll = selector => selector === '*' ? [node] : [];
   const channels = [];
+  const deadlines = [];
+  let bodyReadCount = 0;
   const dnsQueries = [];
   const dnsState = { addresses: ['8.8.8.8'], status: 0 };
   const safeBrowsing = { checked: [], status: 0 };
@@ -257,10 +259,20 @@ function engine(type = 'video', fields = {}, hasContext = true, contentSandbox) 
         channels.push(channel);
         return channel;
       },
-      readInputStreamToString: input => input,
+      readInputStreamToString: input => { bodyReadCount++; return input; },
     },
-    setTimeout: (fn, delay) => delay === 900 ? setTimeout(fn, 0) : 1,
-    clearTimeout: timer => { if (typeof timer === 'object') clearTimeout(timer); },
+    setTimeout: (fn, delay) => {
+      if (delay === 1_500) {
+        const timer = { fn, delay, cleared: false };
+        deadlines.push(timer);
+        return timer;
+      }
+      return delay === 900 ? setTimeout(fn, 0) : 1;
+    },
+    clearTimeout: timer => {
+      if (deadlines.includes(timer)) timer.cleared = true;
+      else if (typeof timer === 'object') clearTimeout(timer);
+    },
   };
   const context = {
     JSWindowActorChild: class {},
@@ -328,8 +340,131 @@ function engine(type = 'video', fields = {}, hasContext = true, contentSandbox) 
     return replies;
   }
   return { actor, node, document, notifications, calls, listeners, channels, press, command, touch, synthesized,
-    dnsQueries, dnsState, loadContext, interfaces: context.Ci, media, safeBrowsing };
+    dnsQueries, dnsState, loadContext, interfaces: context.Ci, media, safeBrowsing, deadlines,
+    get bodyReadCount() { return bodyReadCount; } };
 }
+
+test('B69 image size uses one document-owned HEAD and reads no content', async () => {
+  const e = engine('img', { currentSrc: 'https://fixture.invalid/picture.png' });
+  e.press();
+  const replies = await e.command('file-size');
+  assert.equal(e.channels.length, 1);
+  const channel = e.channels[0];
+  assert.equal(channel.requestMethod, 'HEAD');
+  assert.equal(channel.options.loadingNode, e.document);
+  assert.equal(channel.blockAuthPrompt, true);
+  assert.equal(channel.redirectionLimit, 0);
+  channel.getResponseHeader = name => name === 'Content-Length' ? '340000' : '';
+  channel.listener.onStartRequest(channel);
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].ok, true);
+  assert.equal(replies[0].size, 340000);
+  assert.equal(channel.cancelled, -1);
+  assert.equal(e.deadlines[0].cleared, true);
+  channel.listener.onDataAvailable(channel, 'must never be read', 0, 18);
+  assert.equal(e.bodyReadCount, 0);
+  assert.equal(replies.length, 1);
+});
+
+test('B69 absent, compressed, malformed and unsafe size values produce no size', async () => {
+  for (const [length, encoding] of [['', ''], ['-1', ''], ['12.5', ''],
+    ['9007199254740992', ''], ['340000', 'gzip']]) {
+    const e = engine('img'); e.press();
+    const replies = await e.command('file-size');
+    const channel = e.channels[0];
+    channel.getResponseHeader = name => name === 'Content-Length' ? length : encoding;
+    channel.listener.onStartRequest(channel);
+    assert.equal(replies[0].ok, false);
+    assert.equal(replies[0].size, undefined);
+    assert.equal(e.bodyReadCount, 0);
+  }
+});
+
+test('B69 size probe expires at1500ms and late headers cannot update it', async () => {
+  const e = engine('img'); e.press();
+  const replies = await e.command('file-size');
+  const channel = e.channels[0];
+  assert.equal(e.deadlines.length, 1);
+  assert.equal(e.deadlines[0].delay, 1500);
+  e.deadlines[0].fn();
+  assert.equal(replies[0].ok, false);
+  assert.equal(channel.cancelled, -1);
+  channel.getResponseHeader = name => name === 'Content-Length' ? '340000' : '';
+  channel.listener.onStartRequest(channel);
+  assert.equal(replies.length, 1);
+});
+
+test('B69 metadata never follows a redirect or survives a changed selected image', async () => {
+  const e = engine('img'); e.press();
+  const replies = await e.command('file-size');
+  const channel = e.channels[0];
+  let redirect;
+  channel.notificationCallbacks.asyncOnChannelRedirect(channel, {}, 0,
+    { onRedirectVerifyCallback: result => { redirect = result; } });
+  assert.equal(redirect, -1);
+  e.node.currentSrc = 'https://fixture.invalid/replacement.png';
+  channel.getResponseHeader = name => name === 'Content-Length' ? '340000' : '';
+  channel.listener.onStartRequest(channel);
+  assert.equal(replies[0].ok, false);
+  assert.equal(replies[0].size, undefined);
+});
+
+test('B69 size probe preserves the selected Private image profile and an active transfer', async () => {
+  const e = engine('img');
+  e.document.nodePrincipal.originAttributes.privateBrowsingId = 1;
+  e.document.nodePrincipal.originAttributes.geckoViewSessionContextId = 'private-fixture';
+  e.press();
+  await e.command('file-size');
+  assert.equal(e.channels[0].options.loadingNode, e.document);
+  assert.equal(e.channels[0].options.loadingNode.nodePrincipal.originAttributes.privateBrowsingId, 1);
+  const pending = e.actor.resource;
+  const other = await e.command('file-size', { request: 2 });
+  assert.equal(other[0].ok, false);
+  assert.equal(e.actor.resource, pending);
+  assert.equal(e.channels.length, 1);
+  assert.equal(e.channels[0].cancelled, undefined);
+  e.actor.cancelResource();
+});
+
+test('B69 media size reaches the actor only over its current Personal port', async () => {
+  const doc = startBridge(mediaBridge, { media: true });
+  const port = doc.ports[0];
+  const request = { operation: 'b36-size', id: 'owner-player', source: 'https://fixture.invalid/video.mp4', request: 9 };
+  await port.receive(request);
+  await port.receive({ ...request, operation: 'b36-size-other' });
+  doc.fire('pagehide');
+  await port.receive(request);
+  assert.deepEqual(doc.commands, ['b36-size', 'b36-release']);
+  assert.equal(startBridge(mediaBridge, { media: true, privateMode: true }).ports.length, 0);
+});
+
+test('B69 direct media size is bound to its listed player and never becomes an audio-track estimate', async () => {
+  const e = engine();
+  const [list] = await e.media('b36-list');
+  const id = list.media[0].id;
+  const bad = await e.media('b36-size', { id, source: 'https://fixture.invalid/another.mp4' });
+  assert.equal(bad[0].ok, false);
+  assert.equal(e.channels.length, 0);
+  const replies = await e.media('b36-size', { id, source: e.node.currentSrc });
+  const channel = e.channels[0];
+  assert.equal(channel.requestMethod, 'HEAD');
+  channel.getResponseHeader = name => name === 'Content-Length' ? '48000000' : '';
+  channel.listener.onStartRequest(channel);
+  assert.equal(replies[0].size, 48000000);
+  assert.equal(replies[0].audioSize, undefined);
+  assert.equal(e.bodyReadCount, 0);
+});
+
+test('B69 protected media and Private media cannot start a size request', async () => {
+  for (const privateMode of [false, true]) {
+    const e = engine('video', privateMode ? {} : { mediaKeys: {} });
+    const [list] = await e.media('b36-list');
+    if (privateMode) e.document.nodePrincipal.originAttributes.privateBrowsingId = 1;
+    const replies = await e.media('b36-size', { id: list.media[0].id, source: e.node.currentSrc });
+    assert.equal(replies[0].ok, false);
+    assert.equal(e.channels.length, 0);
+  }
+});
 
 test('a trusted media context restores the paused player’s native port and lists only that player', async () => {
   const doc = startBridge(bridge, { media: true });
@@ -508,6 +643,55 @@ test('B36 can begin a screened direct transfer above the ordinary menu resource 
   assert.equal(channel.cancelled, undefined);
   await e.media('b36-release');
   assert.equal(channel.cancelled, -1);
+});
+
+test('B69 Line media holds the final response before its first byte and never replays it', async () => {
+  for (const length of [101_000_000, -1]) {
+    const e = engine();
+    const [result] = await e.media('b36-list');
+    const replies = await e.media('b36-download', { ...result.media[0], wifiGate: true });
+    const [channel] = e.channels;
+    channel.contentLength = length;
+    channel.listener.onStartRequest(channel);
+    assert.equal(replies[0].held, true);
+    assert.equal(replies[0].size, length > 0 ? length : null);
+    assert.equal(channel.suspends, 1);
+    await e.media('b36-resource-wait');
+    await e.command('resource-ack');
+    await e.media('b36-resource-ack', { request: 2 });
+    assert.equal(channel.resumes, 0);
+    assert.equal(e.bodyReadCount, 0);
+    await e.media('b36-resource-ack');
+    await e.media('b36-resource-ack');
+    assert.equal(channel.resumes, 1);
+    channel.listener.onDataAvailable(channel, 'data', 0, 4);
+    assert.equal(channel.suspends, 2);
+    await e.media('b36-resource-wait');
+    e.node.mediaKeys = {};
+    await e.media('b36-resource-ack');
+    assert.equal(channel.cancelled, -1);
+    assert.equal(replies.at(-1).ok, false);
+    assert.equal(e.channels.length, 1);
+  }
+});
+
+test('B69 only the active media bridge forwards a wait and page departure cancels suspension', async () => {
+  const doc = startBridge(mediaBridge, { media: true });
+  await doc.ports[0].receive({ operation: 'b36-resource-wait', request: 1 });
+  doc.fire('pagehide');
+  await doc.ports[0].receive({ operation: 'b36-resource-wait', request: 1 });
+  assert.deepEqual(doc.commands, ['b36-resource-wait', 'b36-release']);
+  const e = engine();
+  const [result] = await e.media('b36-list');
+  const replies = await e.media('b36-download', { ...result.media[0], wifiGate: true });
+  const [channel] = e.channels;
+  channel.listener.onStartRequest(channel);
+  await e.media('b36-resource-wait');
+  await e.media('b36-release');
+  await e.media('b36-resource-ack');
+  assert.equal(channel.cancelled, -1);
+  assert.equal(replies.at(-1).ok, false);
+  assert.equal(e.bodyReadCount, 0);
 });
 
 test('B36 waits for the phone to approve each classified redirect destination', async () => {

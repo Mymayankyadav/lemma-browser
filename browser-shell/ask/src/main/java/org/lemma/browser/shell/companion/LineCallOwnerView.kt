@@ -28,6 +28,8 @@ internal class LineCallOwnerView(
     private val session = CompanionCallSession(::changed)
     private var requested = false
     private var sheet: LineCallSheet? = null
+    private var videoWatch: (() -> Unit)? = null
+    private var videoDropped: (() -> Unit)? = null
     private var waiting: View? = null
     private var codePending = false
     private var savedAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -76,7 +78,7 @@ internal class LineCallOwnerView(
         waiting?.let { it.layoutParams = waitingLayout() }
     }
 
-    fun show(page: CompanionTab) {
+    fun show(page: CompanionTab, watchFiles: (() -> Unit)? = null, dropped: (() -> Unit)? = null) {
         if (open || !current(page)) return
         requested = true
         if (state?.phase == CompanionCallPhase.UNAVAILABLE) session.close()
@@ -107,7 +109,9 @@ internal class LineCallOwnerView(
             }
 
             override fun cancel(state: CompanionCallStatus) {
-                if (here() && session.cancel(state)) render()
+                if (!here()) return
+                val accepted = session.cancel(state)
+                if (videoDropped != null) dismiss() else if (accepted) render()
             }
 
             override fun code(state: CompanionCallStatus) {
@@ -160,6 +164,8 @@ internal class LineCallOwnerView(
             }
         } })
         sheet = view
+        videoWatch = watchFiles
+        videoDropped = dropped
         view.setPaddingRelative(0, insetTop, insetEnd, insetBottom)
         clearWaiting()
         savedAccessibility = browser.importantForAccessibility
@@ -171,6 +177,9 @@ internal class LineCallOwnerView(
 
     fun dismiss(): Boolean {
         val here = sheet ?: return false
+        val drop = videoDropped
+        videoDropped = null
+        videoWatch = null
         sheet = null
         codePending = false
         here.close()
@@ -178,13 +187,23 @@ internal class LineCallOwnerView(
         browser.importantForAccessibility = savedAccessibility
         modal(false)
         updateWaiting()
+        drop?.invoke()
         return true
     }
 
     private fun render() {
         val page = session.page ?: return
+        val watch = videoWatch
         sheet?.render(state, thread(page).draft, wordsOnly(), host.transport != null, session.pending,
-            offline = activity.lineOffline())
+            offline = activity.lineOffline(), watchFiles = watch?.let { action ->
+                {
+                    if (videoWatch === action && current(page) && state?.canSend == true && !activity.lineOffline()) {
+                        videoDropped = null
+                        dismiss()
+                        action()
+                    }
+                }
+            })
     }
 
     private fun changed() {

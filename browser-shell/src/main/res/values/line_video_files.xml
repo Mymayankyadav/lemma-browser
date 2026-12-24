@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="line_video_watch">Start Watch to review the pictures</string>
+    <string name="line_video_active">Watch is on</string>
+    <string name="line_video_photo">Picture %1$d of %2$d</string>
+    <string name="line_video_drop">Remove all pictures</string>
+</resources>

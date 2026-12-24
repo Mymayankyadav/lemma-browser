@@ -13,6 +13,8 @@ import org.lemma.browser.shell.R
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.features.LineQuestions
 import org.lemma.browser.shell.features.BrowserSystemActivity
+import org.lemma.browser.shell.features.SiteNotices
+import org.lemma.browser.shell.features.PageMessages
 import org.lemma.browser.shell.features.askSite
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.features.OwnerInteraction
@@ -59,6 +61,8 @@ internal class GeckoSiteInformation(
     private val line = BrowserChromePreferences(fullActivity).lineLook
     private val lineHistory = if (line && !privateMode) HistoryStore.personal(fullActivity) else null
     private val activityLog = lineHistory?.let(::SitePermissionLog)
+    var messages = PageMessages()
+        private set
     private var takingBack = false
     private var rightsEpoch = 0L
     private val temporary = OpenPageRights()
@@ -120,6 +124,7 @@ internal class GeckoSiteInformation(
     private val progress = object : ForwardingGeckoDelegates.Progress(previousProgress) {
         override fun onPageStart(session: GeckoSession, url: String) {
             val origin = BrowserOrigin.parse(url)
+            messages = PageMessages()
             activityLog?.finishPage()
             shield?.counts?.clear()
             shield?.rejectCookies()
@@ -180,7 +185,7 @@ internal class GeckoSiteInformation(
                 return placeRequest(permission)
             }
             if (permission.permission == PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION) {
-                return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
+                return noticeRequest(permission)
             }
             val fallback = surfacePermissions
             val kind = StoredSitePermission.ofType(permission.permission)
@@ -322,6 +327,74 @@ internal class GeckoSiteInformation(
         }
     }
 
+    private var notices: SiteNotices? = null
+    private val noticeType = PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION
+    var openNoticePage: (() -> Boolean)? = null
+
+    private fun closeNotices() {
+        val old = notices ?: return
+        notices = null
+        old.close()
+        temporary.forget(SitePermission.NOTIFICATIONS)
+        forgetEngineGrant(old.site, noticeType)
+    }
+
+    private fun noticeRequest(permission: ContentPermission): GeckoResult<Int> {
+        val origin = BrowserOrigin.parse(permission.uri)
+        val kind = SitePermission.NOTIFICATIONS
+        if (privateMode || !line) return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
+        if (origin == null || !matches(origin) ||
+            permission.thirdPartyOrigin?.let { BrowserOrigin.parse(it.substringBefore('^')) != origin } == true
+        ) return GeckoResult.fromValue(ContentPermission.VALUE_PROMPT)
+        if (configuredState(origin, kind) == PermissionState.OFF) return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
+        val epoch = rightsEpoch
+        val generation = documentGeneration
+        fun active() = !closed && !takingBack && epoch == rightsEpoch && origin == currentOrigin && session.isOpen &&
+            configuredState(origin, kind) != PermissionState.OFF
+        fun current() = active() && generation == documentGeneration && matches(origin)
+        if (notices != null && temporary.allows(origin, kind) && activity.hasWindowFocus()) {
+            return GeckoResult.fromValue(ContentPermission.VALUE_ALLOW)
+        }
+        val result = GeckoResult<Int>()
+        askSite(activity, owner, origin, R.string.line_notice_question, ::current) { decision ->
+            if (decision == null || !current()) {
+                result.complete(ContentPermission.VALUE_PROMPT)
+                return@askSite
+            }
+            if (decision == SiteAnswer.NEVER) {
+                closeNotices()
+                refuse(origin, setOf(kind))
+                activityLog?.record(origin, kind, PermissionState.OFF)
+                result.complete(ContentPermission.VALUE_DENY)
+                return@askSite
+            }
+            fun answer(permitted: Boolean) {
+                val runtime = if (permitted && current()) LemmaSessionRuntime.forSession(session) else null
+                if (runtime == null) {
+                    result.complete(ContentPermission.VALUE_PROMPT)
+                    return
+                }
+                closeNotices()
+                notices = SiteNotices.open(fullActivity, runtime, origin, privateMode, decision == SiteAnswer.ONCE, ::active,
+                    { forgetEngineGrant(origin, noticeType) }) {
+                    openNoticePage?.invoke() ?: matches(origin)
+                }
+                if (notices == null) {
+                    result.complete(ContentPermission.VALUE_PROMPT)
+                    return
+                }
+                temporary.answer(origin, setOf(kind), decision)
+                activityLog?.record(origin, kind, PermissionState.ON)
+                result.complete(ContentPermission.VALUE_ALLOW)
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                BrowserSystemActivity.permit(activity, arrayOf(Manifest.permission.POST_NOTIFICATIONS), result = ::answer)
+            } else answer(true)
+        }
+        return result
+    }
+
+
     private fun placeRequest(permission: ContentPermission): GeckoResult<Int> {
         val origin = BrowserOrigin.parse(permission.uri)
         val type = SitePermission.LOCATION
@@ -388,6 +461,8 @@ internal class GeckoSiteInformation(
     fun endPageAccess(stopCapture: Boolean = false) {
         if (!line) return
         rightsEpoch++
+        closeNotices()
+        messages = PageMessages()
         if (stopCapture) stopCaptureForReset { }
         temporary.clear()
         owner.cancel()
@@ -471,6 +546,7 @@ internal class GeckoSiteInformation(
     }
 
     init {
+        if (line && !privateMode) SiteNotices.clearAfterRestart(fullActivity)
         if (privateMode) openPrivateSessions++
         watchPlayback()
         session.navigationDelegate = navigation
@@ -565,6 +641,7 @@ internal class GeckoSiteInformation(
         if (!closed) {
             val origin = location?.let(BrowserOrigin::parse) ?: currentOrigin
             if (line && origin != null && origin == currentOrigin) {
+                if (notices != null && configuredState(origin, SitePermission.NOTIFICATIONS) == PermissionState.OFF) closeNotices()
                 for (kind in listOf(SitePermission.CAMERA, SitePermission.MICROPHONE, SitePermission.LOCATION)) {
                     if (configuredState(origin, kind) == PermissionState.OFF) temporary.forget(kind)
                 }
@@ -705,7 +782,9 @@ internal class GeckoSiteInformation(
     } else preferences[BrowserPreferences.permissionDefault(permission)]
 
     private fun configuredState(origin: BrowserOrigin?, permission: SitePermission): PermissionState =
-        siteOverride(origin, permission) ?: defaultState(permission)
+        if (line && permission == SitePermission.NOTIFICATIONS) {
+            noticeQuestionState(line, privateMode, preferences[BrowserPreferences.LineNoticeDefault], siteOverride(origin, permission))
+        } else siteOverride(origin, permission) ?: defaultState(permission)
 
     private fun engineDefault(kind: StoredSitePermission): PermissionState {
         if (kind.sitePermission != SitePermission.AUTOPLAY) return defaultState(kind.sitePermission)
@@ -759,8 +838,17 @@ internal class GeckoSiteInformation(
         if (!matches(origin)) return onResult(null)
         storedPermissions(origin) { stored ->
             onResult(stored?.let { permissions ->
-                siteInformationPermissions.associateWith { permission ->
+                val values = siteInformationPermissions.associateWith { permission ->
                     permissionState(origin, permission, permissions)
+                }
+                if (!line || privateMode) values else {
+                    val denied = permissions.any { it.permission == noticeType && it.value == ContentPermission.VALUE_DENY }
+                    val state = when {
+                        denied -> PermissionState.OFF
+                        temporary.allows(origin, SitePermission.NOTIFICATIONS) && notices != null -> PermissionState.ON
+                        else -> configuredState(origin, SitePermission.NOTIFICATIONS)
+                    }
+                    values + (SitePermission.NOTIFICATIONS to state)
                 }
             })
         }
@@ -793,6 +881,7 @@ internal class GeckoSiteInformation(
             val previousStates = changes.keys.associateWith { siteOverride(origin, it) }
             changes.forEach { (permission, state) ->
                 temporary.forget(permission)
+                if (permission == SitePermission.NOTIFICATIONS) closeNotices()
                 if (privateMode) setPrivateOverride(origin, permission, state)
                 else editPreference(origin, permission, state)?.let(storeChanges::add)
                 applyStoredChange(origin, permission, state, stored)
@@ -841,6 +930,11 @@ internal class GeckoSiteInformation(
         state: PermissionState?,
         stored: List<ContentPermission>,
     ) {
+        if (line && !privateMode && permission == SitePermission.NOTIFICATIONS) {
+            val answer = if (state == PermissionState.OFF) ContentPermission.VALUE_DENY else ContentPermission.VALUE_PROMPT
+            LemmaSessionRuntime.setSitePermission(session, origin.value, LemmaSessionRuntime.Permission.NOTICES, answer)
+            return
+        }
         StoredSitePermission.entries.filter { it.sitePermission == permission }.forEach { kind ->
             val existing = stored.firstOrNull { it.permission == kind.type }
             if (existing != null && state != null) storage?.setPermission(existing, state.toGeckoPermissionValue())
@@ -852,6 +946,12 @@ internal class GeckoSiteInformation(
     }
 
     private fun restoreStored(origin: BrowserOrigin, permission: SitePermission, stored: List<ContentPermission>) {
+        if (line && !privateMode && permission == SitePermission.NOTIFICATIONS) {
+            val refused = stored.any { it.permission == noticeType && it.value == ContentPermission.VALUE_DENY }
+            LemmaSessionRuntime.setSitePermission(session, origin.value, LemmaSessionRuntime.Permission.NOTICES,
+                if (refused) ContentPermission.VALUE_DENY else ContentPermission.VALUE_PROMPT)
+            return
+        }
         StoredSitePermission.entries.filter { it.sitePermission == permission }.forEach { kind ->
             val value = stored.firstOrNull { it.permission == kind.type }?.value ?: 0
             LemmaSessionRuntime.setSitePermission(session, origin.value, kind.enginePermission, value)
@@ -885,6 +985,7 @@ internal class GeckoSiteInformation(
         for (page in pages) {
             page.takingBack = true
             page.rightsEpoch++
+            page.closeNotices()
             page.temporary.clear()
             page.owner.cancel()
             page.cancelClipboard()
@@ -913,7 +1014,7 @@ internal class GeckoSiteInformation(
             val cleared = runCatching {
                 checkNotNull(all).filter {
                     recordInSession(it) && it.value == ContentPermission.VALUE_ALLOW &&
-                        StoredSitePermission.ofType(it.permission) != null
+                        (StoredSitePermission.ofType(it.permission) != null || it.permission == noticeType)
                 }.forEach { controller.setPermission(it, ContentPermission.VALUE_PROMPT) }
             }
             finish(cleared.isSuccess)
@@ -937,12 +1038,15 @@ internal class GeckoSiteInformation(
         controller.allPermissions.accept({ records ->
             val byOrigin = records.orEmpty().filter { record ->
                 recordInSession(record) && record.thirdPartyOrigin == null &&
-                    StoredSitePermission.ofType(record.permission)?.sitePermission == permission
+                    (StoredSitePermission.ofType(record.permission)?.sitePermission == permission ||
+                        (line && permission == SitePermission.NOTIFICATIONS && record.permission == noticeType))
             }.groupBy { BrowserOrigin.parse(it.uri) }
             onResult(buildMap {
                 byOrigin.forEach { (origin, records) ->
                     if (origin != null && records.any { it.value != ContentPermission.VALUE_PROMPT }) {
-                        put(origin, permissionState(origin, permission, records))
+                        if (line && permission == SitePermission.NOTIFICATIONS) {
+                            if (records.any { it.value == ContentPermission.VALUE_DENY }) put(origin, PermissionState.OFF)
+                        } else put(origin, permissionState(origin, permission, records))
                     }
                 }
             })

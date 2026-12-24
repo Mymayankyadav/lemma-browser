@@ -114,6 +114,8 @@ class CompanionBrowser private constructor(
     private val sessions = mutableMapOf<GeckoSession, Session>()
     private val threads = mutableMapOf<String, CompanionThread>()
     private val localDrafts = CompanionDrafts(host.transport?.let { CompanionSender(it, main, Instant::now) })
+    private val video = host.videoFiles?.let { VideoFiles() }
+    private val videoRegistration: AutoCloseable?
     private val markQuestion = MarkQuestion<CompanionSay>(android.os.SystemClock::elapsedRealtime)
     private val markTimeout = Runnable { if (!closed && expanded) refreshMessages() }
     private var groupSend: GroupSend? = null
@@ -188,7 +190,13 @@ class CompanionBrowser private constructor(
         override fun resize(distance: Float) = drag(distance)
         override fun hide() { this@CompanionBrowser.hide() }
         override fun menu(anchor: View) = menuFor(anchor)
-        override fun stop() { tab?.group?.let(::stopGroup); refreshHeader() }
+        override fun stop() {
+            tab?.let { selected ->
+                video?.stopCall(selected)
+                stopGroup(selected.group)
+            }
+            refreshHeader()
+        }
         override fun keep() = keepHere()
         override fun addContext() = chooseChip()
         override fun keyboardVisible() = imeVisible()
@@ -196,6 +204,7 @@ class CompanionBrowser private constructor(
         override fun voiceAvailable() = companionSpeechAvailable(activity)
         override fun voice() = speakDraft()
         override fun dismissChip(chip: CompanionChip) {
+            if (chip == CompanionChip.FILE && video?.reviewing == true) return video.cancel()
             localDrafts.remove(chip)
             panelChips()
         }
@@ -335,6 +344,10 @@ class CompanionBrowser private constructor(
             if (openFrom(context, defaultContext = false)) drawAfterMenuDismiss()
         }
         subscription = runCatching { host.transport?.observe { event -> handler.post { onEvent(event) } } }.getOrNull()
+        videoRegistration = video?.let {
+            browser.pages.add(it)
+            host.videoFiles?.invoke(it)
+        }
         activity.application.registerActivityLifecycleCallbacks(lifecycle)
         syncPage()
     }
@@ -347,6 +360,7 @@ class CompanionBrowser private constructor(
 
     override fun onDetachedFromWindow() {
         handler.removeCallbacks(poll)
+        video?.cancel()
         withdrawSheet()
         browser.coverBar(barOwner, false)
         unregisterBack()
@@ -427,6 +441,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun chooseAssistant() {
+        if (video?.active == true) return
         if (closed || !lineLook || !ownerCanListen() || whoSheet != null || callChooser?.open == true) return
         syncPage(refreshGroups = true)
         if (gecko?.session?.settings?.usePrivateMode == true) return
@@ -488,7 +503,185 @@ class CompanionBrowser private constructor(
         sheet.show()
     }
 
-    fun open(question: String = "") = openWith(question, defaultContext = true)
+    fun open(question: String = "") {
+        if (video?.active != true) openWith(question, defaultContext = true)
+    }
+
+    /** A lease from the local video picker never supplies an assistant, a grant, or a Send action. */
+    private inner class VideoFiles : CompanionVideoFiles, org.lemma.browser.approvals.look.PageEvents.Listener {
+        private val shield = videoPictureShield(activity)
+        private var page: CompanionTab? = null
+        private var pending: (() -> Unit)? = null
+        private var choosing = false
+        private var code: CompanionAttachOffer? = null
+        private var review: VideoFileReview? = null
+        // Stop stays available in the reply after the last JPEG has already been wiped.
+        private var boundCall: Pair<CompanionTab, java.util.UUID>? = null
+        val active get() = page != null
+        val reviewing get() = review != null
+        val offered get() = code != null
+
+        override fun loaded(page: org.lemma.browser.approvals.look.PageRef) = leave(page)
+        override fun hidden(page: org.lemma.browser.approvals.look.PageRef) = leave(page)
+        override fun closed(page: org.lemma.browser.approvals.look.PageRef) = leave(page)
+        private fun leave(ref: org.lemma.browser.approvals.look.PageRef) {
+            if (ref.id == boundCall?.first?.id || ref.isPrivate) unbind()
+            if (active && (ref.id == page?.id || ref.isPrivate)) cancel()
+        }
+
+        fun unbind() { boundCall = null }
+
+        /** Only the owner's explicit Stop cancels a call. The host rechecks this exact id and page. */
+        fun stopCall(selected: CompanionTab) {
+            val (bound, id) = boundCall ?: return
+            unbind()
+            if (selected == bound && expanded && (offered || inlineVideo) && callPage(selected)) {
+                // A rejected or unavailable channel must never delay stopping Watch locally.
+                runCatching { host.calls?.invoke()?.cancel(selected.id, selected.group, id) }
+            }
+        }
+
+        private fun target(): CompanionTab? {
+            if (Looper.myLooper() != Looper.getMainLooper() || closed || !lineLook || !ownerCanListen() || !hasWindowFocus() ||
+                !isAttachedToWindow || host.transport == null || sending || preparing || picking ||
+                showingDriveTask || localDrafts.handOff || chips.isNotEmpty() || whoSheet != null ||
+                (expanded && !offered)) return null
+            syncPage(refreshGroups = true)
+            val selected = tab ?: return null
+            val present = browser.page ?: return null
+            if (present.isPrivate || present.id != selected.id || present.session !== gecko?.session ||
+                present.session?.settings?.usePrivateMode != false || selected != selectedPage() ||
+                access.captureRefusal(selected) != null || (active && page != selected)) return null
+            val owner = thread(selected)
+            return selected.takeIf { owner.draft.isBlank() && owner.pendingAsk(Instant.now()) == null }
+        }
+
+        override fun choose(requestWatch: () -> Unit, dropped: () -> Unit): Boolean {
+            val chooser = callChooser ?: return false
+            if (active || chooser.open) return false
+            val selected = target() ?: return false
+            if (!callPage(selected) || host.calls?.invoke() == null) return false
+            page = selected
+            choosing = true
+            pending = dropped
+            chooser.show(selected, watchFiles = {
+                choosing = false
+                val joined = chooser.state?.takeIf { it.canSend }?.id
+                if (page == selected && callPage(selected) && joined != null) {
+                    boundCall = selected to joined
+                    requestWatch()
+                } else cancel()
+            }, dropped = { if (choosing) cancel() })
+            if (chooser.open) return true
+            finish()
+            return false
+        }
+
+        override fun offer(code: CompanionAttachOffer, call: java.util.UUID, stopped: () -> Unit): Boolean {
+            if (choosing || offered || reviewing || !CompanionWire.validCode(code.code) ||
+                code.expiresAt <= Instant.now()) return false
+            val selected = target() ?: return false
+            val owner = thread(selected)
+            if (boundCall?.let { it != (selected to call) } == true) return false
+            if (owner.presence.current(Instant.now()) is CompanionPresence.Listening || owner.attachOffer != null) return false
+            boundCall = selected to call
+            page = selected
+            pending = stopped
+            this.code = code
+            owner.attachOffer = code
+            openWith("", defaultContext = false)
+            if (this.code !== code || !expanded) return false
+            attachCode(code)
+            return true
+        }
+
+        override fun review(
+            pictures: List<ByteArray>, question: String, call: java.util.UUID,
+            current: () -> Boolean, dropped: () -> Unit,
+        ): Boolean {
+            if (choosing || reviewing) return false
+            val selected = target() ?: return false
+            if (boundCall?.let { it != (selected to call) } == true) return false
+            val owner = thread(selected)
+            val listener = (owner.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
+                ?: return false
+            if (listener.mode != ViewSessionMode.LIVE) return false
+            fun allowed() = !closed && lineLook && ownerCanListen() && hasWindowFocus() && tab == selected &&
+                selectedPage() == selected && gecko?.session?.settings?.usePrivateMode == false &&
+                access.captureRefusal(selected) == null && listener.expiresAt > Instant.now() &&
+                (owner.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment == listener &&
+                current()
+            val batch = VideoFileReview.take(selected, pictures, question, ::allowed, dropped) ?: return false
+            boundCall = selected to call
+            page = selected
+            pending = null
+            code = null
+            review = batch
+            preparing = true
+            sheetHeight = SheetHeight.FULL
+            openWith("", defaultContext = false)
+            if (review !== batch || !expanded || mountedAttachment != listener) {
+                cancel()
+                return false
+            }
+            val stamp = generation
+            shield.raise {
+                if (review !== batch) return@raise
+                if (!batch.current()) return@raise cancel()
+                CompletableFuture.supplyAsync({ batch.prepare(CompanionFiles::videoPicture) }, io)
+                    .whenCompleteAsync({ files, failure ->
+                        if (review !== batch) return@whenCompleteAsync
+                        preparing = false
+                        if (failure != null || files == null || generation != stamp || !expanded ||
+                            mountedAttachment != listener || !batch.accepts(selected, files) ||
+                            owner.draft.isNotBlank() || owner.pendingAsk(Instant.now()) != null ||
+                            chips.isNotEmpty() || !localDrafts.stage(CompanionChip.FILE, files)) {
+                            cancel()
+                            browser.note(activity.getText(R.string.companion_pick_failed))
+                            return@whenCompleteAsync
+                        }
+                        owner.draft = batch.question
+                        panelChips()
+                        panelDraft()
+                    }, main)
+            }
+            return true
+        }
+
+        fun accepted(selected: CompanionTab, files: List<CaptureDraft>): VideoFileReview? =
+            review?.takeIf { it.accepts(selected, files) }
+
+        fun refresh(now: Instant) {
+            if (active && (!lineLook || review?.current() == false || code?.let { it.expiresAt <= now } == true)) cancel()
+        }
+
+        fun finish() {
+            val selected = page ?: return
+            page = null
+            val drop = pending
+            pending = null
+            val batch = review
+            review = null
+            val dismiss = choosing
+            choosing = false
+            if (code != null && threads[selected.group]?.attachOffer === code) threads[selected.group]?.attachOffer = null
+            code = null
+            if (dismiss) callChooser?.dismiss()
+            if (batch != null) {
+                localDrafts.remove(CompanionChip.FILE)
+                panelChips()
+                shield.lower()
+                batch.close()
+            }
+            drop?.invoke()
+        }
+
+        override fun cancel() {
+            if (!active) return
+            unbind()
+            if (expanded && (offered || reviewing)) hide() else finish()
+        }
+    }
 
     /** Prepare a question only. Looking at a source never sends a picture or overwrites an existing draft. */
     internal fun askOrigin(owner: ManualTabView.SelectedTab): Boolean {
@@ -630,7 +823,8 @@ class CompanionBrowser private constructor(
 
     internal val handoff = if (host.transport == null) null else CompanionHandoff(
         currentPage = {
-            if (closed || sending || alternate != null || !isAttachedToWindow || Looper.myLooper() != Looper.getMainLooper()) null
+            if (closed || sending || video?.active == true || alternate != null || !isAttachedToWindow ||
+                Looper.myLooper() != Looper.getMainLooper()) null
             else {
                 syncPage(refreshGroups = true)
                 val selected = browser.selectedPersonalTab()
@@ -678,7 +872,7 @@ class CompanionBrowser private constructor(
         localDrafts.openSheet()
         if (newlyOpened) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && isAttachedToWindow) registerBack()
-            sheetHeight = SheetHeight.HALF
+            sheetHeight = if (video?.active == true) SheetHeight.FULL else SheetHeight.HALF
             dismissKeyboard()
             requestFocus()
         }
@@ -689,6 +883,12 @@ class CompanionBrowser private constructor(
 
     fun hide(): Boolean {
         if (!expanded) return false
+        video?.unbind()
+        val videoDraft = video?.active == true
+        if (videoDraft) {
+            if (video?.reviewing == true) tab?.let { thread(it).draft = "" }
+            video?.finish()
+        }
         endGroupSend()
         endPen()
         driveSetup?.dismiss()
@@ -697,7 +897,7 @@ class CompanionBrowser private constructor(
         pageMarks?.cancelDrawing()
         // Ordinary text belongs to the group thread, not the transient capture sheet.
         // An imported photo and its caption remain a single discardable hand-off draft.
-        if (composerV12 && !localDrafts.handOff && alternate == null && !showingDriveTask) {
+        if (composerV12 && !localDrafts.handOff && !videoDraft && alternate == null && !showingDriveTask) {
             tab?.let { thread(it).draft = panel.input().text.toString() }
         }
         showingDriveTask = false
@@ -728,6 +928,7 @@ class CompanionBrowser private constructor(
             dismissKeyboard()
             return true
         }
+        if (video?.active == true) return hide()
         if (pageMarks?.drawing == true) {
             pageMarks?.cancelDrawing()
             return true
@@ -812,6 +1013,7 @@ class CompanionBrowser private constructor(
         }
         val previous = tab
         if (next == previous) return
+        video?.cancel()
         wordsBounds = null
         retireMark()
         endGroupSend()
@@ -937,6 +1139,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun drawOnPage() {
+        if (video?.active == true) return
         syncPage()
         val page = pageMarks ?: return
         if (closed || !ownerCanListen() || sending || preparing || picking || page.drawing) return
@@ -1001,6 +1204,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun chooseChip() {
+        if (video?.active == true) return
         if (driveHost != null && expanded && !closed && !sending && !preparing && ownerCanListen() && access.refusal(tab) != null) {
             showPlanningAddMenu()
             return
@@ -1133,6 +1337,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun offerPen(): (() -> Unit)? {
+        if (video?.active == true) return null
         val policy = host.pen ?: return null
         val page = tab ?: return null
         val attachment = lineAttachment()?.takeIf { it.mode in setOf(ViewSessionMode.LIVE, ViewSessionMode.WATCH) } ?: return null
@@ -1301,6 +1506,9 @@ class CompanionBrowser private constructor(
         driveSetup?.dismiss()
         lateinit var dialog: Dialog
         val picker = SetupPicker().also { setupPicker = it }
+        fun current() = !closed && expanded && dialog.isShowing &&
+            (dialog as? LineSheet)?.acceptingInput != false && driveHost === binding && ownerCanListen()
+        fun personal() = current() && browser.canReceivePersonalTab() && gecko?.session?.settings?.usePrivateMode != true
         val setup = DriveTaskSetup.view(activity, binding.operations, pickFile = { done ->
             picker.ask()
             binding.pickFile { file ->
@@ -1308,8 +1516,25 @@ class CompanionBrowser private constructor(
                 done(file)
             }
         }, binding.viewSettings,
-            stillOpen = { !closed && expanded && dialog.isShowing && (dialog as? LineSheet)?.acceptingInput != false && driveHost === binding && ownerCanListen() },
+            stillOpen = ::current,
             abandon = binding.stopTask, recipient = browser.assistant, sheetHeading = lineLook,
+            pickPart = binding.pickPart?.takeIf { lineLook && binding.stageReviewed != null }?.let { pick ->
+                { name, task, keep, done ->
+                    if (!personal()) done(null) else {
+                        picker.ask()
+                        pick(name, task, { personal() && keep() }) { file ->
+                            handler.post(picker::answered)
+                            done(file?.takeIf { personal() && keep() })
+                        }
+                    }
+                }
+            },
+            stageReviewed = binding.stageReviewed?.takeIf { lineLook }?.let { stage ->
+                { task, file, keep, done ->
+                    val active = { personal() && keep() && dialog.window?.decorView?.hasWindowFocus() == true }
+                    if (active()) stage(task, file, active, done) else done(null)
+                }
+            },
         ) { _, _, failed ->
             dialog.dismiss()
             if (failed > 0) Toast.makeText(activity, "$failed file(s) not staged.", Toast.LENGTH_LONG).show()
@@ -1648,6 +1873,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun putChip(chip: CompanionChip, drafts: List<CaptureDraft>, displayName: String? = null) {
+        if (video?.active == true) return
         if (drafts.any { draft -> access.captureRefusal(draft.page) != null || CompanionWire.captureUrl(draft.kind, draft.safeUrl) == null
             }
         ) return status(R.string.companion_pick_failed)
@@ -1670,6 +1896,7 @@ class CompanionBrowser private constructor(
         }
 
     private fun sendQuestion(destination: LineDestination? = null) {
+        val reviewing = video?.active == true
         syncPage(refreshGroups = true)
         val page = tab ?: return
         if (access.refusal(page) != null) return refreshHeader()
@@ -1683,6 +1910,11 @@ class CompanionBrowser private constructor(
         if (v12Look && thread.pendingAsk(Instant.now()) != null) return
         val question = localDrafts.question(thread.draft)
         if (!validQuestion(question)) return
+        // No hand-off, implicit recipient or words-only route for a video selection.
+        val batch = if (reviewing) {
+            if (destination == null || !inlineVideo || !hasWindowFocus() || !panel.isShown) return
+            video?.accepted(page, chips.values.flatten()) ?: return
+        } else null
         // An ordinary Personal draft cannot implicitly issue a code or start a hand-off.
         val useCalls = lineLook && host.calls != null && !localDrafts.handOff
         if (useCalls && destination == null && thread.presence.current(Instant.now()) !is CompanionPresence.Listening) {
@@ -1713,6 +1945,7 @@ class CompanionBrowser private constructor(
         fun stillAllowed(): Boolean {
             syncPage()
             return !closed && sending && expanded && stamp == generation && topic == thread.topic &&
+                (batch == null || video?.accepted(page, drafts) === batch) &&
                 (destination == null || destination == mountedDestination && destination.accepts(tab, lineAttachment(), Instant.now())) &&
                 tab == page && ownerCanListen() && access.refusal(page) == null &&
                 (tabs == null || tabs == turnTabs(page, personalTabs(), access)) &&
@@ -1748,6 +1981,8 @@ class CompanionBrowser private constructor(
             }.exceptionOrNull() else null
             val failure = requestFailure ?: persistenceFailure
             if (closed) return@whenCompleteAsync
+            if (batch != null && (stamp != generation || !expanded || video?.accepted(page, drafts) !== batch))
+                return@whenCompleteAsync
             if (failure == null && sent is SendResult.HandOff) thread.rememberHandOff(sent.turn.code, route)
             if (topic != thread.topic) return@whenCompleteAsync
             if (failure == null) {
@@ -1764,7 +1999,7 @@ class CompanionBrowser private constructor(
                 return@whenCompleteAsync
             }
             sending = false
-            if (!useCalls && destination == null && failure != null && persistenceFailure == null &&
+            if (batch == null && !useCalls && destination == null && failure != null && persistenceFailure == null &&
                 handoffFallbackApplies(failure) && access.refusal(page) == null) {
                 // B45: Lemma could not carry the question. It still reaches Claude, through the hand-off link.
                 handOffToClaude(page, thread, question, drafts, labels)
@@ -1776,6 +2011,7 @@ class CompanionBrowser private constructor(
                 } else status(failure,
                     if (persistenceFailure != null) R.string.companion_turn_save_failed else R.string.companion_send_failed)
             } else {
+                if (batch != null) video?.finish()
                 localDrafts.clear(discardQuestion = false)
                 panelChips()
                 refreshMessages()
@@ -1931,6 +2167,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun stopGroup(group: String, cancelOffer: Boolean = true) {
+        if (group == tab?.group && (cancelOffer || video?.reviewing == true)) video?.cancel()
         if (group == tab?.group) { endGroupSend(); endPen(); retireMark(); clearRecipient() }
         if (group == pageMarks?.tab?.group) pageMarks?.stop()
         val thread = threads[group] ?: return
@@ -2337,6 +2574,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun menuFor(anchor: View) {
+        if (video?.active == true) return
         val marks = pageMarks
         if (BrowserChromePreferences(activity).v12Look) {
             val page = tab ?: return
@@ -2406,6 +2644,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun drag(distance: Float) {
+        if (video?.active == true) return
         val step = activity.dp(20)
         if (side) {
             sideWidth = (sideWidth - (distance / resources.displayMetrics.density).toInt()).coerceIn(360, 480)
@@ -2427,6 +2666,7 @@ class CompanionBrowser private constructor(
     }
 
     private var conversationSheet: LineSheet? = null
+    private var inlineVideo = false
     private var mountedDestination: LineDestination? = null
     private val mountedAttachment get() = mountedDestination?.listener
     private val barOwner = Any()
@@ -2441,24 +2681,30 @@ class CompanionBrowser private constructor(
     }
 
     private fun withdrawSheet() {
-        val sheet = conversationSheet ?: return
+        val sheet = conversationSheet
+        if (sheet == null && !inlineVideo) return
+        inlineVideo = false
         conversationSheet = null
         mountedDestination = null
-        (panel.parent as? ViewGroup)?.removeView(panel)
-        sheet.dismiss()
+        if (sheet != null) {
+            (panel.parent as? ViewGroup)?.removeView(panel)
+            sheet.dismiss()
+            addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        }
         panel.bindListener(null, ::chooseAssistant) {}
         panel.visibility = GONE
-        addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
     }
 
     private fun sendToListener(destination: LineDestination) {
         syncPage(refreshGroups = true)
         val now = Instant.now()
-        if (conversationSheet?.acceptingInput != true || mountedDestination != destination ||
+        val attended = if (inlineVideo) hasWindowFocus() && panel.isShown else conversationSheet?.acceptingInput == true
+        if (!attended || mountedDestination != destination ||
             !destination.accepts(tab, lineAttachment(now), now) || activity.lineOffline()) return refreshHeader()
         val thread = thread(destination.page)
         val pending = thread.pendingAsk(now)
         if (pending == null) sendQuestion(destination)
+        else if (video?.active == true) video.cancel()
         else if (pending.answer?.ask?.allowText == true && pending.askAttachment == destination.listener) {
             replyToAsk(pending, thread.draft.trim(), destination)
         }
@@ -2518,7 +2764,18 @@ class CompanionBrowser private constructor(
         if (groupSend != null || penWindow != null) return
         browser.coverBar(barOwner, lineLook && expanded && !drawingFromPanel && !closed)
         val live = if (drawingFromPanel || picking) null else lineAttachment()
-        if (live != null && isAttachedToWindow && !activity.isDestroyed) {
+        // The native Watch lease requires the Activity's own window to keep focus. Use the same
+        // panel, sender and exact listener binding here, including the reply after the files leave.
+        if (live != null && (video?.active == true || inlineVideo && mountedAttachment == live)) {
+            val destination = LineDestination(tab ?: return, live)
+            if (!inlineVideo || mountedDestination != destination) {
+                withdrawSheet()
+                inlineVideo = true
+                mountedDestination = destination
+                panel.bindListener(live, ::chooseAssistant) { sendToListener(destination) }
+                panel.connection(activity.lineOffline())
+            }
+        } else if (live != null && isAttachedToWindow && !activity.isDestroyed) {
             val available = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
             val fullHeight = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
             val dock = activity.dp(390).takeIf { available >= activity.dp(840) }
@@ -2535,7 +2792,7 @@ class CompanionBrowser private constructor(
             return
         }
         browser.setCompanionInset(0)
-        withdrawSheet()
+        if (live == null) withdrawSheet()
         if (!expanded || drawingFromPanel) {
             panel.visibility = GONE
             browser.setEndMargin(0)
@@ -2619,15 +2876,18 @@ class CompanionBrowser private constructor(
 
     private fun panelChips() {
         chipNames.keys.retainAll(chips.keys)
-        panel.chips(chips, previewPhotos = localDrafts.handOff || lineLook && lineAttachment() != null, displayNames = if (composerV12) chipNames else emptyMap())
+        panel.chips(chips, previewPhotos = localDrafts.handOff || lineLook && lineAttachment() != null,
+            displayNames = if (composerV12) chipNames else emptyMap(), videoPictures = video?.reviewing == true)
     }
     private fun panelDraft() {
-        panel.draft(tab?.let { thread(it).draft }.orEmpty(), sending || preparing, preserveWhitespace = localDrafts.handOff)
+        panel.draft(tab?.let { thread(it).draft }.orEmpty(), sending || preparing || video?.offered == true,
+            preserveWhitespace = localDrafts.handOff)
     }
 
     private fun refreshHeader() {
         lineTasks?.refresh()
         val now = Instant.now()
+        video?.refresh(now)
         if (lineLook) refreshRecipient(now) else callChooser?.retire()
         if (!expanded) return
         if (groupSend != null || penWindow != null) {
@@ -2661,7 +2921,9 @@ class CompanionBrowser private constructor(
             thread.pendingLaunches.remove(page)
             if (hasStatus) status(null)
         }
-        val label = if (conversationSheet != null && presence is CompanionPresence.Listening) {
+        val label = if (inlineVideo && presence is CompanionPresence.Listening) {
+            activity.getString(R.string.line_video_active)
+        } else if (conversationSheet != null && presence is CompanionPresence.Listening) {
             val minutes = ((Duration.between(now, presence.attachment.expiresAt).seconds + 59) / 60).coerceAtLeast(1)
             activity.getString(R.string.line_ask_listening, minutes)
         } else when (refusal) {
@@ -2685,7 +2947,7 @@ class CompanionBrowser private constructor(
         val canReopen = !localDrafts.handOff && page?.let { thread?.pendingLaunches?.get(it)?.expiresAt }?.let { it > now } == true
         panel.state(label, !localDrafts.handOff && presence is CompanionPresence.Listening, refusal == null, host.transport != null,
             access.captureRefusal(page) == null, canReopen, canKeep = !localDrafts.handOff,
-            canStop = presence is CompanionPresence.Listening,
+            canStop = presence is CompanionPresence.Listening || video?.offered == true,
             unavailable = askUnavailable(refusal))
     }
 
@@ -2741,6 +3003,11 @@ class CompanionBrowser private constructor(
         pageMarks = null
         deactivateAll()
         callChooser?.close()
+        video?.let {
+            it.finish()
+            browser.pages.remove(it)
+        }
+        videoRegistration?.close()
         runCatching { subscription?.close() }
         privateRelayRegistration?.close()
         activity.application.unregisterActivityLifecycleCallbacks(lifecycle)

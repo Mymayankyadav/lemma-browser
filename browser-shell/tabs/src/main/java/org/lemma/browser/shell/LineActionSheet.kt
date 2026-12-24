@@ -49,6 +49,18 @@ internal class LineActionSheet(
     private var saved: Boolean? = null
     private var refreshBookmark: (() -> Unit)? = null
     private var decided = false
+    private var imageMetadata: android.widget.TextView? = null
+
+    fun fileSize(bytes: Long?) {
+        val view = imageMetadata ?: return
+        val host = header.url?.let(::webAddress)?.host
+        val size = bytes?.takeIf { it >= 0 }?.let { android.text.format.Formatter.formatShortFileSize(activity, it) }
+        view.text = when {
+            host != null && size != null -> activity.getString(R.string.line_file_with_size, host, size)
+            else -> host ?: size.orEmpty()
+        }
+        view.visibility = if (view.text.isEmpty()) View.GONE else View.VISIBLE
+    }
 
     fun show() = sheet.show()
     fun dismiss() { decided = true; sheet.dismiss() }
@@ -61,7 +73,10 @@ internal class LineActionSheet(
             if (!decided) clicked(action)
         }
         if (!page) {
-            header.url?.let { content.addView(activity.lineWords(menuDisplayText(it), LineTypes.second, LineWords.quiet)) }
+            if (header.title == R.string.browser_image_menu) {
+                imageMetadata = activity.lineWords("", LineTypes.second, LineWords.quiet).also(content::addView)
+                fileSize(null)
+            } else header.url?.let { content.addView(activity.lineWords(menuDisplayText(it), LineTypes.second, LineWords.quiet)) }
             addContext(actions, ::choose)
             return
         }

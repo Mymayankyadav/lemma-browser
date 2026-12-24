@@ -13,6 +13,34 @@ import java.time.Duration
 import java.time.Instant
 
 object TaskFilesList {
+    /** Recreate a switch only from a confirmed host row, never the requested value. */
+    internal fun readers(context: Context, choices: ReaderChoices, assistant: Assistant,
+                         change: (DriveParticipant, Boolean, () -> Unit) -> Unit): LinearLayout =
+        driveCard(context).apply {
+            line("${choices.file.name} · ${choices.file.size} bytes · version ${choices.file.version}", true)
+            line("Who gets it")
+            for (person in choices.people) {
+                val name = person.roleTitle(context, assistant)
+                val on = person.ref in choices.allowed
+                val row = LinearLayout(context).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
+                addView(row)
+                row.addView(context.lineWords(name, LineTypes.row), LinearLayout.LayoutParams(0, -2, 1f))
+                val control = LinearLayout(context)
+                row.addView(control)
+                val toggle = LineButtons.toggle(context, name, on) { requested ->
+                    control.removeAllViews()
+                    control.addView(context.lineWords("Checking…", LineTypes.second, LineWords.quiet))
+                    change(person, requested) {
+                        if (row.isAttachedToWindow) {
+                            control.removeAllViews()
+                            control.addView(context.lineWords("Not confirmed", LineTypes.second, LineWords.alarmWords))
+                        }
+                    }
+                }
+                control.addView(toggle)
+            }
+        }
+
     fun view(context: Context, files: List<StagedFile>, now: Instant): LinearLayout {
         val palette = V12Tokens.palette(context)
         val modern = BrowserChromePreferences(context).lineLook

@@ -9,6 +9,7 @@ import android.text.TextWatcher
 import android.widget.EditText
 import android.widget.LinearLayout
 import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.R
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.companion.validQuestion
 import org.lemma.browser.shell.profiles.TabProfileKind
@@ -26,6 +27,7 @@ internal class DriveThread(
     private var assistant = Assistant.OTHER
     private var task: DriveTaskRef? = null
     private var session: String? = null
+    private var previousPart: Int? = null
     private var previousEvents: List<DriveTaskEvent> = emptyList()
     private var previousParticipants: List<DriveParticipant> = emptyList()
     private var previousBindings: List<DriveLiveTab> = emptyList()
@@ -147,8 +149,13 @@ internal class DriveThread(
             else -> null
         }
         return SecurityCards.view(context, event, binding.operations, current = ::canAct, claim = ::claim,
-            takeOver = binding.takeOver?.let { run -> { if (currentEvent(event)) run(taskRef) } },
-            cancel = caseRef?.let { ref -> binding.cancelCase?.let { run -> { if (currentEvent(event)) run(ref) } } },
+            // The preview already claimed the live case before dismissing its own window.
+            takeOver = binding.takeOver?.let { run -> {
+                if (event is DriveTaskEvent.SecurityCase || currentEvent(event)) run(taskRef)
+            } },
+            cancel = caseRef?.let { ref -> binding.cancelCase?.let { run -> {
+                if (event is DriveTaskEvent.SecurityCase || currentEvent(event)) run(ref)
+            } } },
             // The claim has checked the event, and its sheet is closed now.
             keepLocal = caseRef?.let { ref -> binding.keepReviewOnDevice?.let { run -> { run(ref) } } })
     }
@@ -172,6 +179,73 @@ internal class DriveThread(
         sheet = ParticipantsSheet.show(activity, currentParticipants(), Instant::now,
             current = { it in currentParticipants() }, revoke = binding.operations::revokeParticipant,
             replaceSecurity = binding.replaceSecurity, assistant = assistant)
+    }
+
+    private fun filePage(title: Int, opened: DriveTaskSnapshot,
+                         valid: (DriveTaskSnapshot) -> Boolean): TaskFilePage? {
+        if (!modern || !binding.enabled || !available() || !cards.isAttachedToWindow ||
+            !cards.hasWindowFocus() || opened.liveTabs.lastOrNull()?.profile == TabProfileKind.PRIVATE) return null
+        sheet?.dismissTaskSheet()
+        lateinit var page: TaskFilePage
+        page = TaskFilePage(context, context.getString(title)) {
+            sheet === page.dialog && available() && cards.isAttachedToWindow && current()?.let { live ->
+                live.task == opened.task && live.sessionRef == opened.sessionRef &&
+                    live.generation == opened.generation && live.liveTabs == opened.liveTabs && valid(live)
+            } == true
+        }
+        sheet = page.dialog
+        return page
+    }
+
+    fun sources() {
+        val load = binding.sourceList ?: return
+        val opened = current() ?: return
+        val page = filePage(R.string.line_task_files_sources, opened) { it.files == opened.files } ?: return
+        page.show {
+            load(opened, page::current) { lines ->
+                if (page.receive()) {
+                    if (lines == null) page.failed() else SourceListPage.show(page, lines)
+                }
+            }
+        }
+    }
+
+    private fun compare(event: DriveTaskEvent.Decision) {
+        val load = binding.versionPair ?: return
+        val prior = event.request
+        fun verified() = current()?.let { state.decisionSnapshot(event, it, Instant.now()) }
+        val opened = verified() ?: return
+        val next = TaskFileInputs.replacement(prior, opened, Instant.now()) ?: return
+        fun matches() = currentEvent(event) && !decisionPresses.pressed(next) &&
+            TaskFileInputs.replacement(prior, verified(), Instant.now()) == next
+        if (!matches()) return
+        val page = filePage(R.string.line_task_compare_versions, opened) { matches() } ?: return
+        val save: (() -> Unit)? = if (next.tier == DecisionTier.SCREEN_LOCK &&
+            next.effect in setOf(DecisionEffect.SAVE, DecisionEffect.EXPORT)) {
+            {
+                if (page.current() && decisionPresses.claim(next, verified(), Instant.now())) {
+                    page.dialog.dismissImmediately()
+                    binding.operations.decide(next.ref, next.revision, true) { result ->
+                        cards.post {
+                            if (result != DecisionOutcome.ACCEPTED && cards.isAttachedToWindow &&
+                                currentEvent(event) && DecisionBinding.current(next, current() ?: return@post)) {
+                                android.widget.Toast.makeText(context, R.string.line_task_files_not_confirmed,
+                                    android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+            }
+        } else null
+        page.show {
+            load(prior, next, page::current) { pair ->
+                if (!page.receive()) pair?.close()
+                else if (pair == null || !TaskFileInputs.matches(pair, prior, next)) {
+                    pair?.close()
+                    page.failed()
+                } else VersionCompare.show(page, pair, save)
+            }
+        }
     }
 
     fun render(snapshot: DriveTaskSnapshot, now: Instant) {
@@ -203,7 +277,10 @@ internal class DriveThread(
             }
         }
         val participants = RolePicker.eligible(snapshot.participants, now)
-        if (visible != previousEvents || participants != previousParticipants || snapshot.liveTabs != previousBindings ||
+        val finalEvent = visible.lastOrNull() as? DriveTaskEvent.HandOver
+        val lastPart = if (modern && finalEvent != null && binding.takeOver != null)
+            HandOverCard.lastPart(snapshot, finalEvent, binding.handOverProgress?.invoke(snapshot)) else null
+        if (lastPart != previousPart || visible != previousEvents || participants != previousParticipants || snapshot.liveTabs != previousBindings ||
             modern && assistant != snapshot.assistant) {
             assistant = snapshot.assistant
             sheet?.dismissTaskSheet()
@@ -248,8 +325,13 @@ internal class DriveThread(
                             })) }
                     }
                     is DriveTaskEvent.HandOver -> cards.addView(HandOverCard.content(context, event,
-                        current = { currentEvent(event) }, stop = if (modern) null else snapshot.taskAction(stop),
-                        takeOver = binding.takeOver?.let { snapshot.taskAction(it) }))
+                        current = {
+                            currentEvent(event) && (event != finalEvent || lastPart == null || current()?.let { live ->
+                                HandOverCard.lastPart(live, event, binding.handOverProgress?.invoke(live)) == lastPart
+                            } == true)
+                        }, stop = if (modern) null else snapshot.taskAction(stop),
+                        takeOver = binding.takeOver?.let { snapshot.taskAction(it) },
+                        lastPart = lastPart.takeIf { event == finalEvent }))
                     is DriveTaskEvent.Decision -> {
                         val request = event.request
                         val receipt = visible.filterIsInstance<DriveTaskEvent.Receipt>()
@@ -266,7 +348,12 @@ internal class DriveThread(
                                     if (latest != null && currentEvent(latest)) binding.operations.openInInbox(latest.request.ref)
                                 }
                             },
-                            compareVersions = binding.compareVersions?.let { run -> { if (currentEvent(event)) run(request) } },
+                            compareVersions = if (!modern) binding.compareVersions?.let { run ->
+                                { if (currentEvent(event)) run(request) }
+                            } else if (binding.versionPair != null &&
+                                TaskFileInputs.replacement(request, snapshot, now) != null) {
+                                { compare(event) }
+                            } else null,
                             viewReceipt = if (receipt != null) binding.viewReceipt?.let { run -> { if (currentEvent(receipt)) run(receipt) } } else null,
                             useHere = binding.useHere?.let { run -> { if (currentEvent(event)) run(request) } }))
                     }
@@ -276,6 +363,7 @@ internal class DriveThread(
                 }
             }
         }
+        previousPart = lastPart
         previousEvents = visible
         previousParticipants = participants
         previousBindings = snapshot.liveTabs
@@ -288,6 +376,7 @@ internal class DriveThread(
             session = null
             state.clear()
         } else state.discardEvents()
+        previousPart = null
         previousEvents = emptyList()
         previousParticipants = emptyList()
         previousBindings = emptyList()

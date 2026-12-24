@@ -25,6 +25,14 @@ class B69ReadingListBatchTest : InstrumentationTestCase() {
     @android.annotation.TargetApi(29)
     fun testShareThisPageWithAnEnrolledDeviceOrTutor() = B69ReadingSelectionFixture.share(instrumentation)
 
+    @android.annotation.TargetApi(29)
+    fun testMissingPageKeepsALongSiteExplanationAndReplacesAShortOne() =
+        B69ReadingSelectionFixture.missing(instrumentation)
+
+    @android.annotation.TargetApi(29)
+    fun testReadingDistanceSurvivesTheNextPageButArticleWordsStayInMemory() =
+        B69ReadingSelectionFixture.progress(instrumentation)
+
     fun testThreeSelectedPagesHaveOneUndoWithoutWritingHistory() = withLibrary { store, db ->
         val change = await<ReadingListUndo> { store.addReadingListBatch(selected, it) }
         assertEquals(3, change.count)

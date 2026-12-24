@@ -32,6 +32,8 @@ class B69GroupReadingTest : GuardedBrowserFixtureTest() {
                     val group = ui {
                         val group = checkNotNull(owner.tray.tabGroups).create("Open days", TabGroupColour.GREEN)
                         check(owner.tray.openTabGroupAddresses(group, pages.addresses))
+                        // The phone switcher covers the selected tab until the owner returns to it.
+                        check(owner.tray.handleBack())
                         group.id
                     }
                     pages.ready.get(15, TimeUnit.SECONDS)
@@ -56,6 +58,8 @@ class B69GroupReadingTest : GuardedBrowserFixtureTest() {
                     }
                     assertTrue("Setup cannot open another page", pages.visits.all { it == 4 })
                     pages.visits.clear()
+                    val tray = ui { B69ReadingTray(owner.tray) }
+                    val original = ui { tray.open() to tray.live() }
                     val completed = CompletableFuture<List<GroupReading.Row>>()
                     ui {
                         checkNotNull(GroupReading.run(owner.tray, group, request(members, true)) { rows, expired ->
@@ -69,6 +73,58 @@ class B69GroupReadingTest : GuardedBrowserFixtureTest() {
                     assertEquals(listOf("2037-01-11", null, "2037-01-13", "2037-01-14"), rows.map { it.value })
                     assertEquals(listOf(1, 2, 3, 4), pages.visits.distinct())
                     assertTrue("Neither a Personal cookie nor a preceding read is sent", pages.cookies.isEmpty())
+                    assertEquals(original, ui { tray.open() to tray.live() })
+                }
+            }
+        } finally {
+            preferences.tabGroupsEnabled = previous
+            chrome.edit().apply {
+                for ((key, value) in before) if (value == null) remove(key) else putBoolean(key, value)
+            }.apply()
+        }
+    }
+
+    fun testAfterwardsKeepsStoredPagesLazyUntilTheOwnerLooks() {
+        val test = instrumentation
+        val context = test.targetContext
+        val chrome = context.getSharedPreferences(BrowserChromePreferences.FILE_NAME, Context.MODE_PRIVATE)
+        val keys = listOf(BrowserChromePreferences.KEY_LINE_LOOK, BrowserChromePreferences.KEY_V12_LOOK)
+        val before = keys.associateWith { chrome.all[it] as? Boolean }
+        val preferences = TabPreferences(context)
+        val previous = preferences.tabGroupsEnabled
+        try {
+            chrome.edit().apply { keys.forEach { putBoolean(it, true) } }.apply()
+            preferences.tabGroupsEnabled = true
+            PersonalTabsFixture.withFreshTabs(test, { activity }) { owner, _, _ ->
+                Pages().use { pages ->
+                    val tray = ui { B69ReadingTray(owner.tray) }
+                    val group = ui { checkNotNull(owner.tray.tabGroups).create("Stored", TabGroupColour.GREEN).id }
+                    val members = ui { tray.store(group, pages.addresses.takeLast(2)) }
+                    test.waitForIdleSync()
+                    val original = ui { tray.open() to tray.live() }
+                    ui {
+                        assertEquals(members, GroupReading.members(owner.tray, group))
+                        check(GroupReading.open(owner.tray, group, false))
+                        check(owner.tray.handleBack())
+                    }
+                    assertTrue(pages.visits.isEmpty())
+                    val completed = CompletableFuture<List<GroupReading.Row>>()
+                    ui {
+                        val ask = GroupReading.Ask("date", null, true, "all", "skip", "keep", members) { true }
+                        checkNotNull(GroupReading.run(owner.tray, group, ask) { rows, expired ->
+                            if (rows == null || expired) completed.completeExceptionally(AssertionError("Reading aborted"))
+                            else completed.complete(rows)
+                        })
+                    }
+                    assertEquals(members, completed.get(40, TimeUnit.SECONDS).map { it.page })
+                    test.waitForIdleSync()
+                    assertEquals(listOf(3, 4), pages.visits.toList())
+                    assertEquals(original.first + members, ui { tray.open() })
+                    assertEquals(original.second, ui { tray.live() })
+                    ui { tray.look(members.first()) }
+                    pages.looked.get(15, TimeUnit.SECONDS)
+                    assertEquals(listOf(3, 4, 3), pages.visits.toList())
+                    assertTrue(pages.cookies.isEmpty())
                 }
             }
         } finally {
@@ -85,6 +141,7 @@ class B69GroupReadingTest : GuardedBrowserFixtureTest() {
         private val socket = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val addresses = (1..4).map { "http://127.0.0.1:${socket.localPort}/page/$it" }
         val ready = CompletableFuture<Unit>()
+        val looked = CompletableFuture<Unit>()
         val visits = CopyOnWriteArrayList<Int>()
         val cookies = CopyOnWriteArrayList<Int>()
 
@@ -108,6 +165,7 @@ class B69GroupReadingTest : GuardedBrowserFixtureTest() {
                                 "Set-Cookie: reading-test=$page; Path=/\r\nConnection: close\r\nContent-Length: ${body.length}\r\n\r\n"
                             connection.getOutputStream().write((response + body).toByteArray())
                             if (page == 4) ready.complete(Unit)
+                            if (page == 3 && visits.count { it == 3 } == 2) looked.complete(Unit)
                         }
                     } catch (_: java.io.IOException) {
                         // The failed page and retired temporary sessions can leave midway through a request.
