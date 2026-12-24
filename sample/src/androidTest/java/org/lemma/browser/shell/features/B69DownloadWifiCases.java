@@ -22,9 +22,11 @@ import org.json.JSONObject;
 import org.lemma.browser.shell.R;
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences;
 
-/** Real controller, store and copy workers; synthetic responses and a fixture connection only. */
+/** Real controller, store and copy workers; synthetic responses and a fixture connection only.
+ * The cases stay beside the download classes they reach. {@code org.lemma.browser.sample.B69DownloadWifiTest}
+ * runs them: a focused device run starts only classes of that package in this app. */
 @SuppressWarnings("deprecation")
-public final class B69DownloadWifiTest extends InstrumentationTestCase {
+public abstract class B69DownloadWifiCases extends InstrumentationTestCase {
     public void testOnlySuccessfulExactLengthsBecomeVisibleSizeWords() throws Exception {
         assertEquals(Long.valueOf(340_000L), DownloadSizeKt.downloadSize(new JSONObject().put("ok", true).put("size", 340_000)));
         assertEquals(Long.valueOf(0L), DownloadSizeKt.downloadSize(new JSONObject().put("ok", true).put("size", 0)));
