@@ -126,6 +126,11 @@ data class CompanionAttachment @JvmOverloads constructor(
 
 sealed interface CompanionPresence {
     data object HandOff : CompanionPresence
+    // Shared Personal call display. None of these is a Watch grant for the selected group.
+    data object Waiting : CompanionPresence
+    data class Joined(val assistant: Assistant) : CompanionPresence
+    data object Nobody : CompanionPresence
+    data object Left : CompanionPresence
     data class Listening(val attachment: CompanionAttachment) : CompanionPresence
     data class Lapsed(val at: Instant) : CompanionPresence
 }
