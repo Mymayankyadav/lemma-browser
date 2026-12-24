@@ -15,6 +15,17 @@ import org.lemma.browser.agent.approval.b48ActionLabel
 
 internal enum class DriveBandAction { TAKE_OVER, GIVE_BACK }
 
+/** The measured container, excluding insets, must have room for both Stop controls. */
+internal data class DriveTaskColumns(val page: Int, val chat: Int) {
+    companion object {
+        fun measure(width: Int, density: Float): DriveTaskColumns? {
+            if (density <= 0 || !density.isFinite() || width < 840 * density) return null
+            val chat = minOf(width / 2, (428 * density).toInt())
+            return DriveTaskColumns(width - chat, chat)
+        }
+    }
+}
+
 /** Display metadata from the authenticated task channel. Never an instruction or a permission. */
 data class DriveStepProgress(val step: Int, val total: Int, val title: String, val line: String) {
     init {

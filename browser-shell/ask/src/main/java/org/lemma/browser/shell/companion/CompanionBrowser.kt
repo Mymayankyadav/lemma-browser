@@ -1015,7 +1015,10 @@ class CompanionBrowser private constructor(
                 }
             },
             stageReviewed = binding.stageReviewed?.takeIf { lineLook }?.let { stage ->
-                { task, file, done -> if (personal()) stage(task, file, done) else done(null) }
+                { task, file, keep, done ->
+                    val active = { personal() && keep() }
+                    if (active()) stage(task, file, active, done) else done(null)
+                }
             },
         ) { _, _, failed ->
             dialog.dismiss()

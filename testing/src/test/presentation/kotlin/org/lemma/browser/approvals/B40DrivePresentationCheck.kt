@@ -31,6 +31,7 @@ object B40DrivePresentationCheck {
         heldClickReservesTheMapperForInput()
         ownerHandoffExpiresOnce()
         lineWaitAndProgressBelongToTheCurrentStep()
+        taskColumnsUseTheLiveWindow()
         lineTimelineUsesOneClockAndOnlyAcceptedEvents()
         countdownUsesTheExistingApprovalDeadline()
         activityUsesTheRecordedStepList()
@@ -179,6 +180,18 @@ object B40DrivePresentationCheck {
         check(runCatching { progress.copy(step = 21) }.isFailure)
         check(runCatching { progress.copy(total = 61) }.isFailure)
         check(runCatching { progress.copy(line = "not\none line") }.isFailure)
+    }
+
+    private fun taskColumnsUseTheLiveWindow() {
+        for (density in listOf(1f, 1.5f, 2f, 3f)) {
+            val minimum = (840 * density).toInt()
+            check(DriveTaskColumns.measure(minimum - 1, density) == null)
+            val threshold = checkNotNull(DriveTaskColumns.measure(minimum, density))
+            check(threshold.page == minimum / 2 && threshold.chat == minimum / 2)
+            val width = (1180 * density).toInt()
+            val wide = checkNotNull(DriveTaskColumns.measure(width, density))
+            check(wide.chat == (428 * density).toInt() && wide.page + wide.chat == width)
+        }
     }
 
     private fun lineTimelineUsesOneClockAndOnlyAcceptedEvents() {

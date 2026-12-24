@@ -83,6 +83,65 @@ class DriveChrome(
     private val locateForDisplay: (StepTarget) -> CompletableFuture<RectF?> = { CompletableFuture.completedFuture(null) },
     private val refreshApproval: (DriveApproval) -> CompletableFuture<ApprovalPreview?> = { CompletableFuture.completedFuture(null) },
 ) : FrameLayout(context) {
+    private var pairedChat: AutoCloseable? = null
+
+    /** The native task host owns the sibling and retains its existing Back and Stop actions. */
+    fun pairTaskChat(chat: View, current: () -> Boolean): AutoCloseable {
+        pairedChat?.close()
+        val container = parent as? FrameLayout ?: return AutoCloseable {}
+        if (!surfaceOptions.line || chat.parent !== container || chat === this) return AutoCloseable {}
+        val fullPage = layoutParams as? FrameLayout.LayoutParams ?: return AutoCloseable {}
+        val fullChat = chat.layoutParams as? FrameLayout.LayoutParams ?: return AutoCloseable {}
+        val split = object : AutoCloseable, View.OnLayoutChangeListener, View.OnAttachStateChangeListener {
+            private var closed = false
+            private var columns: DriveTaskColumns? = null
+            private var splitPage: FrameLayout.LayoutParams? = null
+            private var splitChat: FrameLayout.LayoutParams? = null
+
+            private fun restore() {
+                if (layoutParams === splitPage && parent === container) layoutParams = fullPage
+                if (chat.layoutParams === splitChat && chat.parent === container) chat.layoutParams = fullChat
+                columns = null
+                splitPage = null
+                splitChat = null
+            }
+
+            fun refresh() {
+                if (closed) return
+                if (parent !== container || chat.parent !== container || !surfaceOptions.line ||
+                    !runCatching(current).getOrDefault(false)) return close()
+                val width = container.width - container.paddingStart - container.paddingEnd
+                val next = DriveTaskColumns.measure(width, resources.displayMetrics.density)
+                if (next == columns) return
+                if (next == null) return restore()
+                columns = next
+                splitPage = FrameLayout.LayoutParams(next.page, MATCH, Gravity.START or Gravity.TOP)
+                splitChat = FrameLayout.LayoutParams(next.chat, MATCH, Gravity.END or Gravity.TOP)
+                layoutParams = splitPage
+                chat.layoutParams = splitChat
+            }
+
+            override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int) = refresh()
+            override fun onViewAttachedToWindow(v: View) = refresh()
+            override fun onViewDetachedFromWindow(v: View) = close()
+            override fun close() {
+                if (closed) return
+                closed = true
+                container.removeOnLayoutChangeListener(this)
+                removeOnAttachStateChangeListener(this)
+                chat.removeOnAttachStateChangeListener(this)
+                if (pairedChat === this) pairedChat = null
+                restore()
+            }
+        }
+        pairedChat = split
+        container.addOnLayoutChangeListener(split)
+        addOnAttachStateChangeListener(split)
+        chat.addOnAttachStateChangeListener(split)
+        split.refresh()
+        return split
+    }
+
     private val column = stack()
     private val page = FrameLayout(context)
     private var rim: DriveRim? = null
